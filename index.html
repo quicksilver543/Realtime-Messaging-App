@@ -36,31 +36,77 @@ input{font:inherit;background:var(--sf);color:var(--tx);border:1px solid var(--o
 @media(max-width:700px){.app{grid-template-columns:1fr}.app.chat .side{display:none}.app:not(.chat) .main{display:none}.m{max-width:85%}}
 </style></head><body>
 <div id="login" class="center"><div class="card" style="text-align:center"><div class="av" style="width:72px;height:72px;font-size:32px;margin:auto">💬</div><h1 style="margin:0">Messages</h1>
-<div class="sub" style="white-space:normal">Pick a username. Friends add you by it. No account or server setup needed.</div>
-<input id="nm" placeholder="Display name"><input id="un" placeholder="Username (letters, numbers, _)"><button id="go">Continue</button><div class="sub" id="le" style="color:#d93025"></div></div></div>
+<div class="sub" style="white-space:normal">Sign in or create an account with a unique username and password.</div>
+<div style="display:flex;gap:8px"><button id="signinTab" class="grow">Sign In</button><button id="signupTab" class="grow t">Sign Up</button></div>
+<input id="nm" class="hide" placeholder="Display name" autocomplete="name"><input id="un" placeholder="Username (3-20 letters, numbers, _) " autocomplete="username"><input id="pw" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password"><button id="go">Sign In</button><div class="sub" id="le" style="color:#d93025;white-space:normal"></div></div></div>
 <div id="app" class="app hide">
 <div class="side"><div class="bar"><div class="av" id="me"></div><div class="grow"><b id="mn"></b><div class="sub" id="mu"></div></div><button class="i" id="mode" title="Dark/light">🌓</button><button class="i" id="set" title="Settings">⚙️</button></div>
 <div style="padding:0 12px 8px"><input id="q" placeholder="Search conversations"></div><div class="list" id="chats"></div><button class="fab" id="newc">＋ Start chat</button></div>
 <div class="main" id="main"><div class="empty">Select a conversation or start a new chat.<br>Your inbox is empty until you add someone.</div></div></div>
 <div id="dlg" class="dlg hide"></div>
 <div id="callUI" class="call hide"><video id="rv" autoplay playsinline></video><video id="lv" autoplay playsinline muted></video><div id="cs" style="position:absolute;top:16px;left:16px"></div><div class="ctl"><button id="cm">🎤</button><button id="cc">📷</button><button id="ce" class="end">📞</button></div></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0"></script>
 <script>
 const $=id=>document.getElementById(id);
+const authClient=window.supabase.createClient('https://fwslpyupctfrumufwlsz.supabase.co','sb_publishable_8rApmNAKu8MV4erM7wU98g_g-UEWovu');
+const internalEmail=u=>u.toLowerCase()+'@users.realtime-messaging-app.invalid';
+let authMode='signin';
 const LS=(()=>{try{localStorage.setItem('_t','1');localStorage.removeItem('_t');return localStorage}catch(e){const m={};return new Proxy(m,{get:(t,k)=>t[k],set:(t,k,v)=>(t[k]=v,true),deleteProperty:(t,k)=>delete t[k]})}})();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const toast=t=>{const d=document.createElement('div');d.id='toast';d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),3500)};
 const applyTheme=()=>{document.body.classList.toggle('dark',(LS.mode||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))==='dark');document.documentElement.style.setProperty('--h',LS.hue||217)};
 applyTheme();$('mode').onclick=()=>{LS.mode=document.body.classList.contains('dark')?'light':'dark';applyTheme()};
-let S=null;try{S=JSON.parse(LS.gm_state||'null')}catch(e){}
+let S=null;
 let peer,conns={},cur=null,unread={},typing={},typT={},lastTyp=0;
-const save=()=>{LS.gm_state=JSON.stringify(S)};
+const save=()=>{if(S&&S.me&&S.me.id)LS['gm_state_'+S.me.id]=JSON.stringify(S)};
 const PID=u=>'gmsg-'+u.toLowerCase();
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 function loadPeer(cb){if(window.Peer)return cb();const s=document.createElement('script');s.src='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';s.onload=cb;s.onerror=cb;document.head.append(s)}
-$('go').onclick=()=>{const n=$('nm').value.trim(),u=$('un').value.trim().toLowerCase();
- if(!n||!/^[a-z0-9_]{3,20}$/.test(u)){$('le').textContent='Enter a name and a 3-20 character username (a-z, 0-9, _).';return}
- S={me:{name:n,user:u},contacts:{},chats:{}};save();start()};
-if(S&&S.me)start();
+function setAuthMode(mode){
+ authMode=mode;
+ $('signinTab').classList.toggle('t',mode!=='signin');
+ $('signupTab').classList.toggle('t',mode!=='signup');
+ $('nm').classList.toggle('hide',mode!=='signup');
+ $('pw').autocomplete=mode==='signup'?'new-password':'current-password';
+ $('go').textContent=mode==='signup'?'Create account':'Sign In';
+ $('le').textContent='';
+}
+$('signinTab').onclick=()=>setAuthMode('signin');
+$('signupTab').onclick=()=>setAuthMode('signup');
+function loadAccount(user){
+ const meta=user.user_metadata||{},u=String(meta.username||'').toLowerCase();
+ if(!/^[a-z0-9_]{3,20}$/.test(u))throw new Error('This account is missing a valid username. Please contact the app owner.');
+ try{S=JSON.parse(LS['gm_state_'+user.id]||'null')}catch(e){S=null}
+ if(!S||!S.me)S={contacts:{},chats:{}};
+ S.me={id:user.id,name:meta.display_name||u,user:u};
+ save();
+}
+$('go').onclick=async()=>{
+ const u=$('un').value.trim().toLowerCase(),p=$('pw').value;
+ const n=$('nm').value.trim();
+ $('go').disabled=true;$('le').textContent='';
+ try{
+  if(!/^[a-z0-9_]{3,20}$/.test(u))throw new Error('Use a username with 3-20 letters, numbers, or underscores.');
+  if(p.length<8)throw new Error('Your password must be at least 8 characters.');
+  if(authMode==='signup'){
+   if(!n)throw new Error('Enter a display name.');
+   const {data,error}=await authClient.auth.signUp({email:internalEmail(u),password:p,options:{data:{username:u,display_name:n}}});
+   if(error)throw error;
+   if(!data.session)throw new Error('Account created, but email confirmation is still enabled. The app uses no real email addresses, so the owner must turn off Confirm email in Supabase Auth settings before you can sign in.');
+   loadAccount(data.user);start();
+  }else{
+   const {data,error}=await authClient.auth.signInWithPassword({email:internalEmail(u),password:p});
+   if(error)throw new Error('Username or password is incorrect.');
+   loadAccount(data.user);start();
+  }
+ }catch(e){$('le').textContent=e.message||'Could not complete sign in.'}
+ finally{$('go').disabled=false}
+};
+(async()=>{
+ const {data,error}=await authClient.auth.getSession();
+ if(error){$('le').textContent='Could not connect to the account service.';return}
+ if(data.session){try{loadAccount(data.session.user);start()}catch(e){$('le').textContent=e.message}}
+})();
 function start(){$('login').classList.add('hide');$('app').classList.remove('hide');
  $('me').textContent=S.me.name[0].toUpperCase();$('mn').textContent=S.me.name;$('mu').textContent='@'+S.me.user+' · connecting…';render();
  loadPeer(()=>{
@@ -117,9 +163,10 @@ $('newc').onclick=()=>{dlg(`<h2 style="margin:0">Add contact</h2><div class="sub
  $('dx').onclick=()=>$('dlg').classList.add('hide');
  $('da').onclick=()=>{const u=$('du').value.trim().toLowerCase().replace(/^@/,'');if(!/^[a-z0-9_]{3,20}$/.test(u)){$('de').textContent='Invalid username.';return}
   if(u===S.me.user){$('de').textContent='That is you.';return}ensure(u);save();$('dlg').classList.add('hide');connect(u);open(u)}};
-$('set').onclick=()=>{dlg(`<h2 style="margin:0">Settings</h2><div>Theme color</div><div>${[217,262,340,150,25,190].map(h=>`<span class="sw" data-h="${h}" style="background:hsl(${h} 80% 45%)"></span>`).join('')}</div><button class="t" id="so">Delete profile and all data</button>`);
+$('set').onclick=()=>{dlg(`<h2 style="margin:0">Settings</h2><div>Theme color</div><div>${[217,262,340,150,25,190].map(h=>`<span class="sw" data-h="${h}" style="background:hsl(${h} 80% 45%)"></span>`).join('')}</div><button id="signout">Sign Out</button><button class="t" id="so">Clear this device's saved chats</button>`);
  $('dlg').querySelectorAll('.sw').forEach(s=>s.onclick=()=>{LS.hue=s.dataset.h;applyTheme()});
- $('so').onclick=()=>{if(confirm('Delete everything on this device?')){delete LS.gm_state;location.reload()}}};
+ $('signout').onclick=async()=>{const {error}=await authClient.auth.signOut();if(error){toast('Could not sign out.');return}S=null;location.reload()};
+ $('so').onclick=()=>{if(confirm('Clear this account’s saved chats on this device?')){if(S&&S.me&&S.me.id)delete LS['gm_state_'+S.me.id];location.reload()}}};
 let ls,call;
 async function media(v){try{ls=await navigator.mediaDevices.getUserMedia({audio:true,video:v})}catch(e){toast('Camera/mic unavailable: '+e.message);return false}
  $('lv').srcObject=ls;$('lv').classList.toggle('hide',!v);$('cc').classList.toggle('hide',!v);$('callUI').classList.remove('hide');return true}
