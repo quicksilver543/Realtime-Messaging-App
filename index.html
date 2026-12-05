@@ -24,7 +24,7 @@ input{font:inherit;background:var(--sf);color:var(--tx);border:1px solid var(--o
 .m.me{align-self:flex-end;background:var(--p);color:var(--onp)}.meta{font-size:11px;opacity:.75;margin-top:2px}
 .rx{position:absolute;bottom:-10px;right:8px;background:var(--sf);color:var(--tx);border:1px solid var(--ol);border-radius:10px;font-size:12px;padding:0 5px}
 .pick{display:none;position:absolute;top:-34px;background:var(--sf);border-radius:20px;padding:2px 6px;box-shadow:0 2px 8px #0005;z-index:3;color:var(--tx)}
-.m:hover .pick{display:flex}.m.me .pick{right:0}.pick span{cursor:pointer;padding:2px 4px}
+.m:hover .pick{display:flex}.m.me .pick{right:0}.pick span{cursor:pointer;padding:2px 4px}.del{display:block;margin-top:6px;padding:2px 8px;border-radius:10px;background:transparent;color:inherit;border:1px solid currentColor;font-size:11px;opacity:.8}.del:hover{opacity:1;background:#d9302530}
 .comp{display:flex;gap:8px;padding:10px 16px}.empty{margin:auto;color:var(--tx2);text-align:center;padding:20px}
 .fab{position:absolute;right:20px;bottom:20px;border-radius:16px;padding:16px 22px;box-shadow:0 3px 8px #0004}
 .dlg{position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center;z-index:10;padding:16px}
@@ -59,6 +59,59 @@ applyTheme();$('mode').onclick=()=>{LS.mode=document.body.classList.contains('da
 let S=null;
 let peer,conns={},cur=null,unread={},typing={},typT={},lastTyp=0;
 const save=()=>{if(S&&S.me&&S.me.id)LS['gm_state_'+S.me.id]=JSON.stringify(S)};
+let messageChannel=null;
+const profileCache={};
+async function profileById(id){
+ if(profileCache[id])return profileCache[id];
+ const {data,error}=await authClient.from('profiles').select('id,username,display_name').eq('id',id).maybeSingle();
+ if(error)throw error;if(data)profileCache[id]=data;return data;
+}
+function addServerRow(row,otherUser){
+ if(!S.contacts[otherUser])return;
+ const list=S.chats[otherUser]||(S.chats[otherUser]=[]);
+ if(list.some(m=>m.id===row.id))return;
+ list.push({id:row.id,from:row.sender_id===S.me.id?S.me.user:otherUser,text:row.body,ts:new Date(row.created_at).getTime(),r:{},st:row.sender_id===S.me.id?'sent':''});
+ list.sort((a,b)=>a.ts-b.ts);
+ if(row.sender_id!==S.me.id&&cur!==otherUser)unread[otherUser]=(unread[otherUser]||0)+1;
+ save();render();
+}
+async function receiveServerRow(row){
+ try{
+  const otherId=row.sender_id===S.me.id?row.recipient_id:row.sender_id;
+  let contact=Object.values(S.contacts).find(x=>x.id===otherId);
+  if(!contact){const p=await profileById(otherId);if(!p)return;ensure(p.username,p.display_name,p.id);contact=S.contacts[p.username]}
+  addServerRow(row,contact.user);
+ }catch(e){console.error('Could not load message sender',e)}
+}
+function setupMessaging(){
+ if(messageChannel)authClient.removeChannel(messageChannel);
+ const id=S.me.id;
+ messageChannel=authClient.channel('private-messages-'+id)
+  .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'recipient_id=eq.'+id},p=>receiveServerRow(p.new))
+  .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'sender_id=eq.'+id},p=>receiveServerRow(p.new))
+  .subscribe(status=>{if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')toast('Live message connection interrupted. Refresh to reconnect.')});
+}
+async function syncAllMessages(){
+ const id=S.me.id;
+ const {data,error}=await authClient.from('messages').select('*').or('sender_id.eq.'+id+',recipient_id.eq.'+id).order('created_at',{ascending:true}).limit(1000);
+ if(error){toast('Could not load message history: '+error.message);return}
+ for(const row of data||[])await receiveServerRow(row);save();render();
+}
+async function loadConversation(u){
+ const target=S.contacts[u]&&S.contacts[u].id;if(!target)return;
+ const me=S.me.id,filter='and(sender_id.eq.'+me+',recipient_id.eq.'+target+'),and(sender_id.eq.'+target+',recipient_id.eq.'+me+')';
+ const {data,error}=await authClient.from('messages').select('*').or(filter).order('created_at',{ascending:true}).limit(1000);
+ if(error){toast('Could not load this conversation: '+error.message);return}
+ S.chats[u]=(data||[]).map(row=>({id:row.id,from:row.sender_id===me?S.me.user:u,text:row.body,ts:new Date(row.created_at).getTime(),r:{},st:row.sender_id===me?'sent':''}));
+ save();if(cur===u)drawMsgs();
+}
+async function deleteMessage(id){
+ const {data,error}=await authClient.from('messages').delete().eq('id',id).select('id');
+ if(error){toast('Could not delete message: '+error.message);return}
+ if(!data||!data.length){toast('You can only delete messages you sent.');return}
+ if(cur)S.chats[cur]=(S.chats[cur]||[]).filter(m=>m.id!==id);save();render();
+}
+
 const PID=u=>'gmsg-'+u.toLowerCase();
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 function loadPeer(cb){if(window.Peer)return cb();const s=document.createElement('script');s.src='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';s.onload=cb;s.onerror=cb;document.head.append(s)}
@@ -108,20 +161,22 @@ $('go').onclick=async()=>{
  if(data.session){try{loadAccount(data.session.user);start()}catch(e){$('le').textContent=e.message}}
 })();
 function start(){$('login').classList.add('hide');$('app').classList.remove('hide');
- $('me').textContent=S.me.name[0].toUpperCase();$('mn').textContent=S.me.name;$('mu').textContent='@'+S.me.user+' · connecting…';render();
+ $('me').textContent=S.me.name[0].toUpperCase();$('mn').textContent=S.me.name;$('mu').textContent='@'+S.me.user+' · syncing messages…';render();
+ setupMessaging();syncAllMessages();
  loadPeer(()=>{
-  if(!window.Peer){$('mu').textContent='@'+S.me.user+' · offline (network library blocked)';return}
-  peer=new Peer(PID(S.me.user));
-  peer.on('open',()=>{$('mu').textContent='@'+S.me.user+' · online';Object.keys(S.contacts).forEach(connect)});
-  peer.on('error',e=>{if(e.type==='unavailable-id'){$('mu').textContent='Username in use on another device';toast('That username is in use by another device right now.')}else if(e.type!=='peer-unavailable')toast('Network: '+e.type)});
-  peer.on('disconnected',()=>{$('mu').textContent='@'+S.me.user+' · reconnecting…';setTimeout(()=>peer.reconnect(),2000)});
-  peer.on('connection',c=>wire(c));peer.on('call',incoming)})}
+  if(!window.Peer){$('mu').textContent='@'+S.me.user+' · messaging ready';return}
+  peer=new Peer(PID(S.me.user));peer.on('open',()=>{$('mu').textContent='@'+S.me.user+' · messaging ready'});
+  peer.on('error',e=>{if(e.type!=='peer-unavailable'&&e.type!=='unavailable-id')toast('Call connection: '+e.type)});
+  peer.on('disconnected',()=>{setTimeout(()=>{if(peer&&!peer.destroyed)peer.reconnect()},2000)});
+  peer.on('call',incoming)
+ })}
+
 function connect(u){if(!peer||!peer.open)return;const c=conns[u];if(c&&(c.open||c._p))return c;const n=peer.connect(PID(u),{reliable:true});n._p=1;conns[u]=n;wire(n,u);return n}
 function wire(c,u){c.on('open',()=>{u=u||c.peer.replace('gmsg-','');conns[u]=c;c._p=0;c.send({t:'hi',name:S.me.name,user:S.me.user});flush(u);render()});
  c.on('data',d=>handle(c.peer.replace('gmsg-',''),d));
  c.on('close',()=>{const k=c.peer.replace('gmsg-','');if(conns[k]===c)delete conns[k];render()});c.on('error',()=>{c._p=0})}
 const online=u=>conns[u]&&conns[u].open;
-function ensure(u,name){if(!S.contacts[u])S.contacts[u]={user:u,name:name||u};else if(name)S.contacts[u].name=name;S.chats[u]=S.chats[u]||[]}
+function ensure(u,name,id){if(!S.contacts[u])S.contacts[u]={user:u,name:name||u,id:id||null};else{if(name)S.contacts[u].name=name;if(id)S.contacts[u].id=id}S.chats[u]=S.chats[u]||[]}
 function flush(u){(S.chats[u]||[]).filter(m=>m.from===S.me.user&&m.st==='pending').forEach(m=>{conns[u].send({t:'msg',id:m.id,text:m.text,ts:m.ts});m.st='sent'});save();
  if(cur===u)conns[u].send({t:'read'})}
 function handle(u,d){
@@ -142,27 +197,35 @@ function render(){
  $('chats').querySelectorAll('.row').forEach(r=>r.onclick=()=>open(r.dataset.u));
  if(cur&&$('ms'))drawMsgs()}
 $('q').oninput=render;
-function open(u){cur=u;delete unread[u];$('app').classList.add('chat');const c=S.contacts[u];connect(u);
- $('main').innerHTML=`<div class="bar"><button class="i" id="bk">←</button><div class="av">${initial(c)}</div><div class="grow"><b>${esc(c.name)}</b><div class="sub" id="st"></div></div><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="RCS message" autocomplete="off"><button id="snd">Send</button></div>`;
+function open(u){cur=u;delete unread[u];$('app').classList.add('chat');const c=S.contacts[u];
+ $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">'+initial(c)+'</div><div class="grow"><b>'+esc(c.name)+'</b><div class="sub" id="st">Private messages sync across devices</div></div><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Write a message" autocomplete="off"><button id="snd">Send</button></div>';
  $('bk').onclick=()=>{$('app').classList.remove('chat');cur=null;render()};$('ca').onclick=()=>startCall(false);$('cv').onclick=()=>startCall(true);
  $('snd').onclick=send;$('inp').onkeydown=e=>e.key==='Enter'&&send();
- $('inp').oninput=()=>{if(online(u)&&Date.now()-lastTyp>2000){lastTyp=Date.now();conns[u].send({t:'typ'})}};
- online(u)&&conns[u].send({t:'read'});render();$('ms').scrollTop=1e9}
-function drawMsgs(){const u=cur,el=$('ms'),near=el.scrollHeight-el.scrollTop-el.clientHeight<120,ch=S.chats[u]||[];
- $('st').textContent=typing[u]?'typing…':online(u)?'Online':'Offline · messages send when they are online';
- el.innerHTML=ch.length?ch.map(m=>{const me=m.from===S.me.user,rx=Object.values(m.r||{}).join('');
-  return `<div class="m ${me?'me':''}" data-id="${m.id}"><div class="pick">${['👍','❤️','😂','😮','😢'].map(e=>`<span data-e="${e}">${e}</span>`).join('')}</div>${esc(m.text)}<div class="meta">${new Date(m.ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}${me?' · '+({pending:'Pending ⏳',sent:'Sent ✓',delivered:'Delivered ✓✓',read:'Read ✓✓'}[m.st]||''):''}</div>${rx?`<span class="rx">${rx}</span>`:''}</div>`}).join(''):'<div class="empty">No messages yet. Say hello.</div>';
- el.querySelectorAll('.pick span').forEach(s=>s.onclick=()=>{const id=s.closest('.m').dataset.id,m=ch.find(x=>x.id===id);m.r[S.me.user]=s.dataset.e;save();online(u)&&conns[u].send({t:'rx',id,e:s.dataset.e});drawMsgs()});
+ render();loadConversation(u);$('inp').focus()}
+
+function drawMsgs(){const u=cur,el=$('ms');if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<120,ch=S.chats[u]||[];
+ el.innerHTML=ch.length?ch.map(m=>{const me=m.from===S.me.user;
+  return '<div class="m '+(me?'me':'')+'" data-id="'+esc(m.id)+'">'+esc(m.text)+'<div class="meta">'+new Date(m.ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+(me?' · Sent':'')+'</div>'+(me?'<button class="del" data-delete="'+esc(m.id)+'">Delete</button>':'')+'</div>'}).join(''):'<div class="empty">No messages yet. Say hello.</div>';
+ el.querySelectorAll('.del').forEach(b=>b.onclick=()=>deleteMessage(b.dataset.delete));
  if(near)el.scrollTop=el.scrollHeight}
-function send(){const t=$('inp').value.trim();if(!t)return;$('inp').value='';const u=cur;
- const m={id:uid(),from:S.me.user,text:t,ts:Date.now(),r:{},st:'pending'};S.chats[u].push(m);
- if(online(u)){conns[u].send({t:'msg',id:m.id,text:t,ts:m.ts});m.st='sent'}else connect(u);save();render();$('ms').scrollTop=1e9}
+
+async function send(){const t=$('inp').value.trim();if(!t)return;const u=cur,contact=S.contacts[u];if(!contact||!contact.id){toast('This contact is not linked to a registered account. Remove and add them again.');return}
+ $('snd').disabled=true;$('inp').value='';
+ const {data,error}=await authClient.from('messages').insert({sender_id:S.me.id,recipient_id:contact.id,body:t}).select('*').single();
+ $('snd').disabled=false;if(error){$('inp').value=t;toast('Message not sent: '+error.message);return}
+ addServerRow(data,u);$('ms').scrollTop=$('ms').scrollHeight;$('inp').focus()}
+
 setInterval(()=>{if(cur&&$('st'))drawMsgs()},4000);
 const dlg=h=>{$('dlg').innerHTML=`<div class="card">${h}</div>`;$('dlg').classList.remove('hide');$('dlg').onclick=e=>{if(e.target.id==='dlg')$('dlg').classList.add('hide')}};
 $('newc').onclick=()=>{dlg(`<h2 style="margin:0">Add contact</h2><div class="sub" style="white-space:normal">Enter your friend’s username. They must have opened this app.</div><input id="du" placeholder="Username"><div id="de" class="sub" style="color:#d93025"></div><button id="da">Add and message</button><button class="t" id="dx">Cancel</button>`);
  $('dx').onclick=()=>$('dlg').classList.add('hide');
- $('da').onclick=()=>{const u=$('du').value.trim().toLowerCase().replace(/^@/,'');if(!/^[a-z0-9_]{3,20}$/.test(u)){$('de').textContent='Invalid username.';return}
-  if(u===S.me.user){$('de').textContent='That is you.';return}ensure(u);save();$('dlg').classList.add('hide');connect(u);open(u)}};
+ $('da').onclick=async()=>{const u=$('du').value.trim().toLowerCase().replace(/^@/,'');if(!/^[a-z0-9_]{3,20}$/.test(u)){$('de').textContent='Invalid username. Check the spelling.';return}
+  if(u===S.me.user){$('de').textContent='That is you.';return}
+  $('da').disabled=true;$('de').textContent='Checking username…';
+  const {data,error}=await authClient.from('profiles').select('id,username,display_name').eq('username',u).maybeSingle();
+  $('da').disabled=false;if(error){$('de').textContent='Could not check username. Please try again.';return}
+  if(!data){$('de').textContent='No account exists with that exact username. Check the spelling.';return}
+  profileCache[data.id]=data;ensure(data.username,data.display_name,data.id);save();$('dlg').classList.add('hide');open(data.username)}};
 $('set').onclick=()=>{dlg(`<h2 style="margin:0">Settings</h2><div>Theme color</div><div>${[217,262,340,150,25,190].map(h=>`<span class="sw" data-h="${h}" style="background:hsl(${h} 80% 45%)"></span>`).join('')}</div><button id="signout">Sign Out</button><button class="t" id="so">Clear this device's saved chats</button>`);
  $('dlg').querySelectorAll('.sw').forEach(s=>s.onclick=()=>{LS.hue=s.dataset.h;applyTheme()});
  $('signout').onclick=async()=>{const {error}=await authClient.auth.signOut();if(error){toast('Could not sign out.');return}S=null;location.reload()};
@@ -171,7 +234,7 @@ let ls,call;
 async function media(v){try{ls=await navigator.mediaDevices.getUserMedia({audio:true,video:v})}catch(e){toast('Camera/mic unavailable: '+e.message);return false}
  $('lv').srcObject=ls;$('lv').classList.toggle('hide',!v);$('cc').classList.toggle('hide',!v);$('callUI').classList.remove('hide');return true}
 function bind(c,label){call=c;$('cs').textContent=label;c.on('stream',s=>{$('rv').srcObject=s;$('cs').textContent='In call'});c.on('close',end);c.on('error',end)}
-async function startCall(v){if(!peer||!online(cur)){toast('Contact must be online to call');return}if(!await media(v))return;
+async function startCall(v){if(!peer||!peer.open){toast('Call service is not connected yet');return}if(!await media(v))return;
  bind(peer.call(PID(cur),ls,{metadata:{video:v,name:S.me.name}}),'Calling '+S.contacts[cur].name+'…')}
 function incoming(c){const m=c.metadata||{};dlg(`<h2 style="margin:0">Incoming ${m.video?'video':'audio'} call</h2><b>${esc(m.name||c.peer)}</b><button id="ac">Answer</button><button class="t" id="dc">Decline</button>`);
  $('dc').onclick=()=>{$('dlg').classList.add('hide');c.close()};
