@@ -178,10 +178,22 @@ function wire(c,u){c.on('open',()=>{u=u||c.peer.replace('gmsg-','');conns[u]=c;c
  c.on('close',()=>{const k=c.peer.replace('gmsg-','');if(conns[k]===c)delete conns[k];render()});c.on('error',()=>{c._p=0})}
 const online=u=>conns[u]&&conns[u].open;
 function ensure(u,name,id){if(!S.contacts[u])S.contacts[u]={user:u,name:name||u,id:id||null};else{if(name)S.contacts[u].name=name;if(id)S.contacts[u].id=id}S.chats[u]=S.chats[u]||[]}
+async function linkContactToProfile(u){
+ const contact=S.contacts[u];
+ if(contact&&contact.id)return contact;
+ const username=String(contact?.user||u).trim().toLowerCase().replace(/^@/,'');
+ const {data,error}=await authClient.from('profiles').select('id,username,display_name').eq('username',username).maybeSingle();
+ if(error)throw error;
+ if(!data)return null;
+ profileCache[data.id]=data;
+ ensure(u,data.display_name||data.username,data.id);
+ save();
+ return S.contacts[u];
+}
 function flush(u){(S.chats[u]||[]).filter(m=>m.from===S.me.user&&m.st==='pending').forEach(m=>{conns[u].send({t:'msg',id:m.id,text:m.text,ts:m.ts});m.st='sent'});save();
  if(cur===u)conns[u].send({t:'read'})}
 function handle(u,d){
- if(d.t==='hi'){ensure(u,d.name);if(!online(u))connect(u);save();render();return}
+ if(d.t==='hi'){ensure(u,d.name);linkContactToProfile(u).then(()=>render()).catch(e=>console.warn('Could not link incoming contact to profile',e));if(!online(u))connect(u);save();render();return}
  ensure(u);const ch=S.chats[u];
  if(d.t==='msg'){if(ch.some(m=>m.id===d.id))return;ch.push({id:d.id,from:u,text:d.text,ts:d.ts,r:{}});delete typing[u];
   online(u)&&conns[u].send({t:'dlv',id:d.id});if(cur===u&&document.hasFocus())conns[u].send({t:'read'});else unread[u]=(unread[u]||0)+1}
@@ -210,7 +222,9 @@ function drawMsgs(){const u=cur,el=$('ms');if(!el)return;const near=el.scrollHei
  el.querySelectorAll('.del').forEach(b=>b.onclick=()=>deleteMessage(b.dataset.delete));
  if(near)el.scrollTop=el.scrollHeight}
 
-async function send(){const t=$('inp').value.trim();if(!t)return;const u=cur,contact=S.contacts[u];if(!contact||!contact.id){toast('This contact is not linked to a registered account. Remove and add them again.');return}
+async function send(){const t=$('inp').value.trim();if(!t)return;const u=cur;let contact=S.contacts[u];
+ if(!contact||!contact.id){$('snd').disabled=true;try{contact=await linkContactToProfile(u)}catch(e){$('snd').disabled=false;toast('Could not look up this contact: '+e.message);return}$('snd').disabled=false}
+ if(!contact||!contact.id){toast('Could not find a registered account for @'+u+'. Check the username.');return}
  $('snd').disabled=true;$('inp').value='';
  const {data,error}=await authClient.from('messages').insert({sender_id:S.me.id,recipient_id:contact.id,body:t}).select('*').single();
  $('snd').disabled=false;if(error){$('inp').value=t;toast('Message not sent: '+error.message);return}
