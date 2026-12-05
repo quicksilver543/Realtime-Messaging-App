@@ -105,7 +105,7 @@ function setupMessaging(){
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'recipient_id=eq.'+id},p=>receiveServerRow(p.new))
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'sender_id=eq.'+id},p=>receiveServerRow(p.new))
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'group_messages'},p=>receiveGroupRow(p.new))
-  .on('postgres_changes',{event:'INSERT',schema:'public',table:'group_members',filter:'user_id=eq.'+id},()=>syncGroups())
+   .on('postgres_changes',{event:'INSERT',schema:'public',table:'group_members'},()=>syncGroups())
   .subscribe(status=>{if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')toast('Live message connection interrupted. Refresh to reconnect.')});
 }
 async function syncAllMessages(){
@@ -295,11 +295,30 @@ function open(u){cur=u;activeGroup=null;delete unread[u];$('app').classList.add(
 
 function openGroup(id){
  const g=S.groups[id];if(!g)return;activeGroup=id;cur=null;delete S.groupUnread[id];$('app').classList.add('chat');
- $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">👥</div><div class="grow"><b>'+esc(g.name)+'</b><div class="sub">'+g.members.length+' members: '+esc(g.members.map(m=>m.name).join(', '))+'</div></div><button class="i" id="gca" title="Start group audio call">📞</button><button class="i" id="gcv" title="Start group video call">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Message this group" autocomplete="off"><button id="snd">Send</button></div>';
+ const ownerTools=g.created_by===S.me.id?'<button class="i" id="gadd" title="Add people to this group">＋ Add people</button>':'';
+ $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">👥</div><div class="grow"><b>'+esc(g.name)+'</b><div class="sub">'+g.members.length+' members: '+esc(g.members.map(m=>m.name).join(', '))+'</div></div>'+ownerTools+'<button class="i" id="gca" title="Start group audio call">📞</button><button class="i" id="gcv" title="Start group video call">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Message this group" autocomplete="off"><button id="snd">Send</button></div>';
  $('bk').onclick=()=>{$('app').classList.remove('chat');activeGroup=null;render()};
+ if(g.created_by===S.me.id)$('gadd').onclick=()=>addPeopleToGroup(id);
  $('gca').onclick=()=>startGroupCall(id,false);$('gcv').onclick=()=>startGroupCall(id,true);
  $('snd').onclick=sendGroup;const input=$('inp');input.type='text';input.disabled=false;input.readOnly=false;input.tabIndex=0;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();sendGroup()}};
  render();loadGroupMessages(id);input.focus();
+}
+async function addPeopleToGroup(id){
+ const g=S.groups[id];if(!g||g.created_by!==S.me.id){toast('Only the group owner can add people.');return}
+ const existing=new Set(g.members.map(m=>m.id));
+ const available=Object.values(S.contacts).filter(c=>c.id&&!existing.has(c.id));
+ if(!available.length){toast('You have no contacts left to add to this group.');return}
+ dlg('<h2 style="margin:0">Add people</h2><div class="sub">Only the group owner can add members.</div><div id="addGroupMembers" style="max-height:240px;overflow:auto"></div><div id="agerr" class="sub" style="color:#d93025"></div><button id="agconfirm">Add selected people</button><button class="t" id="agcancel">Cancel</button>');
+ $('addGroupMembers').innerHTML=available.map(c=>'<label style="display:flex;align-items:center;gap:10px;padding:7px"><input type="checkbox" value="'+esc(c.id)+'" style="width:auto"> '+esc(c.name)+' <span class="sub">@'+esc(c.user)+'</span></label>').join('');
+ $('agcancel').onclick=()=>$('dlg').classList.add('hide');
+ $('agconfirm').onclick=async()=>{
+  const ids=[...$('addGroupMembers').querySelectorAll('input:checked')].map(x=>x.value);
+  if(!ids.length){$('agerr').textContent='Select at least one person.';return}
+  $('agconfirm').disabled=true;$('agerr').textContent='Adding members…';
+  const {error}=await authClient.from('group_members').insert(ids.map(user_id=>({group_id:id,user_id})));
+  if(error){$('agconfirm').disabled=false;$('agerr').textContent=error.message;return}
+  $('dlg').classList.add('hide');await syncGroups();openGroup(id);toast('People added to the group.');
+ } ;
 }
 function drawGroupMsgs(){
  const id=activeGroup,el=$('ms');if(!el||!id)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<120,ch=S.groupChats[id]||[];
