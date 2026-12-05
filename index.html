@@ -92,6 +92,7 @@ function setupMessaging(){
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'recipient_id=eq.'+id},p=>receiveServerRow(p.new))
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'sender_id=eq.'+id},p=>receiveServerRow(p.new))
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'group_messages'},p=>receiveGroupRow(p.new))
+  .on('postgres_changes',{event:'INSERT',schema:'public',table:'group_members',filter:'user_id=eq.'+id},()=>syncGroups())
   .subscribe(status=>{if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')toast('Live message connection interrupted. Refresh to reconnect.')});
 }
 async function syncAllMessages(){
