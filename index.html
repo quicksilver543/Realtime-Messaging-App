@@ -79,8 +79,9 @@ function addServerRow(row,otherUser){
 async function receiveServerRow(row){
  try{
   const otherId=row.sender_id===S.me.id?row.recipient_id:row.sender_id;
+  if((S.removedContacts||[]).includes('id:'+otherId))return;
   let contact=Object.values(S.contacts).find(x=>x.id===otherId);
-  if(!contact){const p=await profileById(otherId);if(!p)return;ensure(p.username,p.display_name,p.id);contact=S.contacts[p.username]}
+  if(!contact){const p=await profileById(otherId);if(!p||(S.removedContacts||[]).includes('user:'+p.username))return;ensure(p.username,p.display_name,p.id);contact=S.contacts[p.username]}
   addServerRow(row,contact.user);
  }catch(e){console.error('Could not load message sender',e)}
 }
@@ -210,9 +211,21 @@ function render(){
  $('chats').querySelectorAll('.row').forEach(r=>r.onclick=()=>open(r.dataset.u));
  if(cur&&$('ms'))drawMsgs()}
 $('q').oninput=render;
+async function removeContact(u){
+ const c=S.contacts[u];if(!c)return;
+ const label=c.name||u;
+ if(!confirm('Remove '+label+' (@'+u+') from your contacts? Their account and saved message records will not be deleted.'))return;
+ S.removedContacts=S.removedContacts||[];
+ const keys=['user:'+u];
+ if(c.id)keys.push('id:'+c.id);
+ for(const k of keys)if(!S.removedContacts.includes(k))S.removedContacts.push(k);
+ delete S.contacts[u];delete S.chats[u];delete unread[u];delete typing[u];
+ if(cur===u){cur=null;$('app').classList.remove('chat');$('main').innerHTML='<div class="empty">Select a conversation or start a new chat.</div>'}
+ save();render();toast('Contact removed.');
+}
 function open(u){cur=u;delete unread[u];$('app').classList.add('chat');const c=S.contacts[u];
- $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">'+initial(c)+'</div><div class="grow"><b>'+esc(c.name)+'</b><div class="sub" id="st">Private messages sync across devices</div></div><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Write a message" autocomplete="off"><button id="snd">Send</button></div>';
- $('bk').onclick=()=>{$('app').classList.remove('chat');cur=null;render()};$('ca').onclick=()=>startCall(false);$('cv').onclick=()=>startCall(true);
+ $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">'+initial(c)+'</div><div class="grow"><b>'+esc(c.name)+'</b><div class="sub" id="st">Private messages sync across devices</div></div><button class="i" id="removeContact" title="Remove contact" aria-label="Remove contact">🗑️</button><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Write a message" autocomplete="off"><button id="snd">Send</button></div>';
+ $('bk').onclick=()=>{$('app').classList.remove('chat');cur=null;render()};$('removeContact').onclick=()=>removeContact(u);$('ca').onclick=()=>startCall(false);$('cv').onclick=()=>startCall(true);
  $('snd').onclick=send;const messageInput=$('inp');messageInput.type='text';messageInput.disabled=false;messageInput.readOnly=false;messageInput.removeAttribute('readonly');messageInput.removeAttribute('disabled');messageInput.tabIndex=0;messageInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();send()}};
  render();loadConversation(u);messageInput.focus()}
 
@@ -240,7 +253,7 @@ $('newc').onclick=()=>{dlg(`<h2 style="margin:0">Add contact</h2><div class="sub
   const {data,error}=await authClient.from('profiles').select('id,username,display_name').eq('username',u).maybeSingle();
   $('da').disabled=false;if(error){$('de').textContent='Could not check username. Please try again.';return}
   if(!data){$('de').textContent='No account exists with that exact username. Check the spelling.';return}
-  profileCache[data.id]=data;ensure(data.username,data.display_name,data.id);save();$('dlg').classList.add('hide');open(data.username)}};
+  profileCache[data.id]=data;S.removedContacts=(S.removedContacts||[]).filter(k=>k!=='id:'+data.id&&k!=='user:'+data.username);ensure(data.username,data.display_name,data.id);save();$('dlg').classList.add('hide');open(data.username)}};
 $('set').onclick=()=>{dlg(`<h2 style="margin:0">Settings</h2><div>Theme color</div><div>${[217,262,340,150,25,190].map(h=>`<span class="sw" data-h="${h}" style="background:hsl(${h} 80% 45%)"></span>`).join('')}</div><button id="signout">Sign Out</button><button class="t" id="so">Clear this device's saved chats</button>`);
  $('dlg').querySelectorAll('.sw').forEach(s=>s.onclick=()=>{LS.hue=s.dataset.h;applyTheme()});
  $('signout').onclick=async()=>{const {error}=await authClient.auth.signOut();if(error){toast('Could not sign out.');return}S=null;location.reload()};
