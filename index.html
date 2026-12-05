@@ -27,7 +27,7 @@ input{font:inherit;background:var(--sf);color:var(--tx);border:1px solid var(--o
 .pick{display:none;position:absolute;top:-34px;background:var(--sf);border-radius:20px;padding:2px 6px;box-shadow:0 2px 8px #0005;z-index:3;color:var(--tx)}
 .m:hover .pick{display:flex}.m.me .pick{right:0}.pick span{cursor:pointer;padding:2px 4px}.del{display:block;margin-top:6px;padding:2px 8px;border-radius:10px;background:transparent;color:inherit;border:1px solid currentColor;font-size:11px;opacity:.8}.del:hover{opacity:1;background:#d9302530}
 .comp{display:flex;gap:8px;padding:10px 16px}.empty{margin:auto;color:var(--tx2);text-align:center;padding:20px}
-.fab{position:absolute;right:20px;bottom:20px;border-radius:16px;padding:16px 22px;box-shadow:0 3px 8px #0004}
+.fab{position:absolute;right:20px;bottom:20px;border-radius:16px;padding:14px 18px;box-shadow:0 3px 8px #0004}.fab.groupfab{bottom:76px}
 .dlg{position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center;z-index:10;padding:16px}
 .call{position:fixed;inset:0;background:#202124;z-index:20;display:flex;flex-direction:column;color:#fff}
 .call video{background:#000}#rv{flex:1;width:100%;min-height:0;object-fit:cover}#lv{position:absolute;right:16px;top:16px;width:180px;border-radius:12px;transform:scaleX(-1)}
@@ -42,7 +42,7 @@ input{font:inherit;background:var(--sf);color:var(--tx);border:1px solid var(--o
 <input id="nm" class="hide" placeholder="Display name" autocomplete="name"><input id="un" placeholder="Username (3-20 letters, numbers, _) " autocomplete="username"><input id="pw" type="password" placeholder="Password (at least 8 characters)" autocomplete="current-password"><button id="go">Sign In</button><div class="sub" id="le" style="color:#d93025;white-space:normal"></div></div></div>
 <div id="app" class="app hide">
 <div class="side"><div class="bar"><div class="av" id="me"></div><div class="grow"><b id="mn"></b><div class="sub" id="mu"></div></div><button class="i" id="mode" title="Dark/light">🌓</button><button class="i" id="set" title="Settings">⚙️</button></div>
-<div style="padding:0 12px 8px"><input id="q" placeholder="Search conversations"></div><div class="list" id="chats"></div><button class="fab" id="newc">＋ Start chat</button></div>
+<div style="padding:0 12px 8px"><input id="q" placeholder="Search conversations"></div><div class="list" id="chats"></div><button class="fab groupfab" id="newg">＋ Create group</button><button class="fab" id="newc">＋ Start chat</button></div>
 <div class="main" id="main"><div class="empty">Select a conversation or start a new chat.<br>Your inbox is empty until you add someone.</div></div></div>
 <div id="dlg" class="dlg hide"></div>
 <div id="callUI" class="call hide"><video id="rv" autoplay playsinline></video><video id="lv" autoplay playsinline muted></video><div id="cs" style="position:absolute;top:16px;left:16px"></div><div class="ctl"><button id="cm">🎤</button><button id="cc">📷</button><button id="ce" class="end">📞</button></div></div>
@@ -57,7 +57,7 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 const toast=t=>{const d=document.createElement('div');d.id='toast';d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),3500)};
 const applyTheme=()=>{document.body.classList.toggle('dark',(LS.mode||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))==='dark');document.documentElement.style.setProperty('--h',LS.hue||217)};
 applyTheme();$('mode').onclick=()=>{LS.mode=document.body.classList.contains('dark')?'light':'dark';applyTheme()};
-let S=null;
+let S=null,activeGroup=null;
 let peer,conns={},cur=null,unread={},typing={},typT={},lastTyp=0;
 const save=()=>{if(S&&S.me&&S.me.id)LS['gm_state_'+S.me.id]=JSON.stringify(S)};
 let messageChannel=null;
@@ -91,6 +91,7 @@ function setupMessaging(){
  messageChannel=authClient.channel('private-messages-'+id)
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'recipient_id=eq.'+id},p=>receiveServerRow(p.new))
   .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages',filter:'sender_id=eq.'+id},p=>receiveServerRow(p.new))
+  .on('postgres_changes',{event:'INSERT',schema:'public',table:'group_messages'},p=>receiveGroupRow(p.new))
   .subscribe(status=>{if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')toast('Live message connection interrupted. Refresh to reconnect.')});
 }
 async function syncAllMessages(){
@@ -98,6 +99,39 @@ async function syncAllMessages(){
  const {data,error}=await authClient.from('messages').select('*').or('sender_id.eq.'+id+',recipient_id.eq.'+id).order('created_at',{ascending:true}).limit(1000);
  if(error){toast('Could not load message history: '+error.message);return}
  for(const row of data||[])await receiveServerRow(row);save();render();
+}
+async function syncGroups(){
+ const {data:gs,error}=await authClient.from('group_chats').select('*').order('created_at',{ascending:true});
+ if(error){toast('Could not load groups: '+error.message);return}
+ const {data:ms,error:me}=await authClient.from('group_members').select('*');
+ if(me){toast('Could not load group members: '+me.message);return}
+ S.groups={};
+ for(const g of gs||[]){
+  const rows=(ms||[]).filter(m=>m.group_id===g.id),members=[];
+  for(const m of rows){const p=await profileById(m.user_id);if(p)members.push({id:p.id,username:p.username,name:p.display_name||p.username})}
+  S.groups[g.id]={id:g.id,name:g.name,created_by:g.created_by,members};
+ }
+ const {data:msgs,error:msgErr}=await authClient.from('group_messages').select('*').order('created_at',{ascending:true}).limit(2000);
+ if(msgErr){toast('Could not load group messages: '+msgErr.message);return}
+ for(const row of msgs||[])receiveGroupRow(row,false);
+ save();render();
+}
+function receiveGroupRow(row,doRender=true){
+ const g=S.groups&&S.groups[row.group_id];if(!g)return;
+ const list=(S.groupChats[row.group_id]||(S.groupChats[row.group_id]=[]));
+ if(list.some(m=>m.id===row.id))return;
+ const sender=g.members.find(m=>m.id===row.sender_id);
+ list.push({id:row.id,from:row.sender_id,name:sender?sender.name:(row.sender_id===S.me.id?S.me.name:'Member'),text:row.body,ts:new Date(row.created_at).getTime()});
+ list.sort((a,b)=>a.ts-b.ts);
+ if(row.sender_id!==S.me.id&&activeGroup!==row.group_id)S.groupUnread[row.group_id]=(S.groupUnread[row.group_id]||0)+1;
+ save();if(doRender)render();
+}
+async function loadGroupMessages(id){
+ const {data,error}=await authClient.from('group_messages').select('*').eq('group_id',id).order('created_at',{ascending:true}).limit(1000);
+ if(error){toast('Could not load group messages: '+error.message);return}
+ S.groupChats[id]=[];
+ for(const row of data||[])receiveGroupRow(row,false);
+ save();if(activeGroup===id)drawGroupMsgs();
 }
 async function loadConversation(u){
  const target=S.contacts[u]&&S.contacts[u].id;if(!target)return;
@@ -107,7 +141,14 @@ async function loadConversation(u){
  S.chats[u]=(data||[]).map(row=>({id:row.id,from:row.sender_id===me?S.me.user:u,text:row.body,ts:new Date(row.created_at).getTime(),r:{},st:row.sender_id===me?'sent':''}));
  save();if(cur===u)drawMsgs();
 }
+async function deleteGroupMessage(id){
+ const {data,error}=await authClient.from('group_messages').delete().eq('id',id).select('id');
+ if(error){toast('Could not delete group message: '+error.message);return}
+ if(!data||!data.length){toast('You can only delete messages you sent.');return}
+ S.groupChats[activeGroup]=(S.groupChats[activeGroup]||[]).filter(m=>m.id!==id);save();drawGroupMsgs();
+}
 async function deleteMessage(id){
+ if(activeGroup)return deleteGroupMessage(id);
  const {data,error}=await authClient.from('messages').delete().eq('id',id).select('id');
  if(error){toast('Could not delete message: '+error.message);return}
  if(!data||!data.length){toast('You can only delete messages you sent.');return}
@@ -133,6 +174,7 @@ function loadAccount(user){
  if(!/^[a-z0-9_]{3,20}$/.test(u))throw new Error('This account is missing a valid username. Please contact the app owner.');
  try{S=JSON.parse(LS['gm_state_'+user.id]||'null')}catch(e){S=null}
  if(!S||!S.me)S={contacts:{},chats:{}};
+ S.groups=S.groups||{};S.groupChats=S.groupChats||{};S.groupUnread=S.groupUnread||{};
  S.me={id:user.id,name:meta.display_name||u,user:u};
  save();
 }
@@ -164,7 +206,7 @@ $('go').onclick=async()=>{
 })();
 function start(){$('login').classList.add('hide');$('app').classList.remove('hide');
  $('me').textContent=S.me.name[0].toUpperCase();$('mn').textContent=S.me.name;$('mu').textContent='@'+S.me.user+' · syncing messages…';render();
- setupMessaging();syncAllMessages();
+ setupMessaging();syncAllMessages();syncGroups();
  loadPeer(()=>{
   if(!window.Peer){$('mu').textContent='@'+S.me.user+' · messaging ready';return}
   peer=new Peer(PID(S.me.user));peer.on('open',()=>{$('mu').textContent='@'+S.me.user+' · messaging ready'});
@@ -207,9 +249,11 @@ const initial=c=>esc((c.name||c.user)[0].toUpperCase());
 function render(){
  const f=$('q').value.toLowerCase();const us=Object.keys(S.contacts).filter(u=>(S.contacts[u].name+u).toLowerCase().includes(f));
  us.sort((a,b)=>((S.chats[b]||[]).slice(-1)[0]?.ts||0)-((S.chats[a]||[]).slice(-1)[0]?.ts||0));
- $('chats').innerHTML=us.map(u=>{const c=S.contacts[u],l=(S.chats[u]||[]).slice(-1)[0];return `<div class="row ${cur===u?'sel':''}" data-u="${u}"><div class="av">${initial(c)}</div><div class="grow"><b>${esc(c.name)}</b> <span class="on">${online(u)?'●':''}</span><div class="sub">${esc(l?l.text:'@'+u)}</div></div>${unread[u]?`<span class="badge">${unread[u]}</span>`:''}</div>`}).join('')||'<div class="empty">No conversations yet.<br>Tap “Start chat” and enter a friend’s username.</div>';
- $('chats').querySelectorAll('.row').forEach(r=>r.onclick=()=>open(r.dataset.u));
- if(cur&&$('ms'))drawMsgs()}
+ const dmRows=us.map(u=>{const c=S.contacts[u],l=(S.chats[u]||[]).slice(-1)[0];return `<div class="row ${!activeGroup&&cur===u?'sel':''}" data-kind="dm" data-u="${esc(u)}"><div class="av">${initial(c)}</div><div class="grow"><b>${esc(c.name)}</b> <span class="on">${online(u)?'●':''}</span><div class="sub">${esc(l?l.text:'@'+u)}</div></div>${unread[u]?`<span class="badge">${unread[u]}</span>`:''}</div>`}).join('');
+ const groupRows=Object.values(S.groups||{}).filter(g=>(g.name+' '+g.members.map(m=>m.username).join(' ')).toLowerCase().includes(f)).map(g=>{const l=(S.groupChats[g.id]||[]).slice(-1)[0];return `<div class="row ${activeGroup===g.id?'sel':''}" data-kind="group" data-gid="${g.id}"><div class="av">👥</div><div class="grow"><b>${esc(g.name)}</b><div class="sub">${esc(l?l.name+': '+l.text:g.members.length+' members')}</div></div>${S.groupUnread[g.id]?`<span class="badge">${S.groupUnread[g.id]}</span>`:''}</div>`}).join('');
+ $('chats').innerHTML=dmRows+groupRows||'<div class="empty">No conversations yet.<br>Start a chat or create a group.</div>';
+ $('chats').querySelectorAll('.row').forEach(r=>r.onclick=()=>r.dataset.kind==='group'?openGroup(r.dataset.gid):open(r.dataset.u));
+ if(cur&&$('ms'))drawMsgs();else if(activeGroup&&$('ms'))drawGroupMsgs()}
 $('q').oninput=render;
 async function removeContact(u){
  const c=S.contacts[u];if(!c)return;
@@ -223,12 +267,33 @@ async function removeContact(u){
  if(cur===u){cur=null;$('app').classList.remove('chat');$('main').innerHTML='<div class="empty">Select a conversation or start a new chat.</div>'}
  save();render();toast('Contact removed.');
 }
-function open(u){cur=u;delete unread[u];$('app').classList.add('chat');const c=S.contacts[u];
+function open(u){cur=u;activeGroup=null;delete unread[u];$('app').classList.add('chat');const c=S.contacts[u];
  $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">'+initial(c)+'</div><div class="grow"><b>'+esc(c.name)+'</b><div class="sub" id="st">Private messages sync across devices</div></div><button class="i" id="removeContact" title="Remove contact" aria-label="Remove contact">🗑️</button><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Write a message" autocomplete="off"><button id="snd">Send</button></div>';
  $('bk').onclick=()=>{$('app').classList.remove('chat');cur=null;render()};$('removeContact').onclick=()=>removeContact(u);$('ca').onclick=()=>startCall(false);$('cv').onclick=()=>startCall(true);
  $('snd').onclick=send;const messageInput=$('inp');messageInput.type='text';messageInput.disabled=false;messageInput.readOnly=false;messageInput.removeAttribute('readonly');messageInput.removeAttribute('disabled');messageInput.tabIndex=0;messageInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();send()}};
  render();loadConversation(u);messageInput.focus()}
 
+function openGroup(id){
+ const g=S.groups[id];if(!g)return;activeGroup=id;cur=null;delete S.groupUnread[id];$('app').classList.add('chat');
+ $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">👥</div><div class="grow"><b>'+esc(g.name)+'</b><div class="sub">'+g.members.length+' members: '+esc(g.members.map(m=>m.name).join(', '))+'</div></div></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Message this group" autocomplete="off"><button id="snd">Send</button></div>';
+ $('bk').onclick=()=>{$('app').classList.remove('chat');activeGroup=null;render()};
+ $('snd').onclick=sendGroup;const input=$('inp');input.type='text';input.disabled=false;input.readOnly=false;input.tabIndex=0;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();sendGroup()}};
+ render();loadGroupMessages(id);input.focus();
+}
+function drawGroupMsgs(){
+ const id=activeGroup,el=$('ms');if(!el||!id)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<120,ch=S.groupChats[id]||[];
+ el.innerHTML=ch.length?ch.map(m=>{const me=m.from===S.me.id;return '<div class="m '+(me?'me':'')+'">'+(me?'': '<b>'+esc(m.name)+'</b><br>')+esc(m.text)+'<div class="meta">'+new Date(m.ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+'</div>'+(me?'<button class="del" data-delete="'+esc(m.id)+'">Delete</button>':'')+'</div>'}).join(''):'<div class="empty">No messages yet. Send the first message!</div>';
+ el.querySelectorAll('.del').forEach(b=>b.onclick=()=>deleteGroupMessage(b.dataset.delete));
+ if(near)el.scrollTop=el.scrollHeight;
+}
+async function sendGroup(){
+ const input=$('inp'),t=input.value.trim(),id=activeGroup;if(!t||!id)return;
+ $('snd').disabled=true;input.value='';
+ const {data,error}=await authClient.from('group_messages').insert({group_id:id,sender_id:S.me.id,body:t}).select('*').single();
+ $('snd').disabled=false;
+ if(error){input.value=t;toast('Group message not sent: '+error.message);return}
+ receiveGroupRow(data);input.focus();
+}
 function drawMsgs(){const u=cur,el=$('ms');if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<120,ch=S.chats[u]||[];
  el.innerHTML=ch.length?ch.map(m=>{const me=m.from===S.me.user;
   return '<div class="m '+(me?'me':'')+'" data-id="'+esc(m.id)+'">'+esc(m.text)+'<div class="meta">'+new Date(m.ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+(me?' · Sent':'')+'</div>'+(me?'<button class="del" data-delete="'+esc(m.id)+'">Delete</button>':'')+'</div>'}).join(''):'<div class="empty">No messages yet. Say hello.</div>';
@@ -245,6 +310,28 @@ async function send(){const t=$('inp').value.trim();if(!t)return;const u=cur;let
 
 setInterval(()=>{if(cur&&$('st'))drawMsgs()},4000);
 const dlg=h=>{$('dlg').innerHTML=`<div class="card">${h}</div>`;$('dlg').classList.remove('hide');$('dlg').onclick=e=>{if(e.target.id==='dlg')$('dlg').classList.add('hide')}};
+$('newg').onclick=()=>{
+ const contacts=Object.values(S.contacts).filter(c=>c.id);
+ if(!contacts.length){toast('Add at least one contact before creating a group.');return}
+ dlg(`<h2 style="margin:0">Create group</h2><input id="gn" maxlength="60" placeholder="Group name"><div class="sub">Choose people to add. You will be included automatically.</div><div id="gmembers" style="max-height:220px;overflow:auto"></div><div id="ge" class="sub" style="color:#d93025"></div><button id="gc">Create group</button><button class="t" id="gcancel">Cancel</button>`);
+ $('gmembers').innerHTML=contacts.map(c=>'<label style="display:flex;align-items:center;gap:10px;padding:7px"><input type="checkbox" value="'+esc(c.id)+'" style="width:auto"> '+esc(c.name)+' <span class="sub">@'+esc(c.user)+'</span></label>').join('');
+ $('gcancel').onclick=()=>$('dlg').classList.add('hide');
+ $('gc').onclick=async()=>{
+  const name=$('gn').value.trim(),ids=[...$('gmembers').querySelectorAll('input:checked')].map(x=>x.value);
+  if(!name){$('ge').textContent='Enter a group name.';return}
+  if(!ids.length){$('ge').textContent='Select at least one person.';return}
+  $('gc').disabled=true;$('ge').textContent='Creating group…';
+  try{
+   const {data:g,error}=await authClient.from('group_chats').insert({name,created_by:S.me.id}).select('*').single();
+   if(error)throw error;
+   const {error:ownerErr}=await authClient.from('group_members').insert({group_id:g.id,user_id:S.me.id});
+   if(ownerErr)throw ownerErr;
+   const {error:memberErr}=await authClient.from('group_members').insert(ids.map(user_id=>({group_id:g.id,user_id})));
+   if(memberErr)throw memberErr;
+   $('dlg').classList.add('hide');await syncGroups();openGroup(g.id);toast('Group created!');
+  }catch(e){$('gc').disabled=false;$('ge').textContent=e.message||'Could not create group.'}
+ };
+};
 $('newc').onclick=()=>{dlg(`<h2 style="margin:0">Add contact</h2><div class="sub" style="white-space:normal">Enter your friend’s username. They must have opened this app.</div><input id="du" placeholder="Username"><div id="de" class="sub" style="color:#d93025"></div><button id="da">Add and message</button><button class="t" id="dx">Cancel</button>`);
  $('dx').onclick=()=>$('dlg').classList.add('hide');
  $('da').onclick=async()=>{const u=$('du').value.trim().toLowerCase().replace(/^@/,'');if(!/^[a-z0-9_]{3,20}$/.test(u)){$('de').textContent='Invalid username. Check the spelling.';return}
