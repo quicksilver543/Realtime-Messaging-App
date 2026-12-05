@@ -33,6 +33,10 @@ input{font:inherit;background:var(--sf);color:var(--tx);border:1px solid var(--o
 .call video{background:#000}#rv{flex:1;width:100%;min-height:0;object-fit:cover}#lv{position:absolute;right:16px;top:16px;width:180px;border-radius:12px;transform:scaleX(-1)}
 .ctl{display:flex;gap:16px;justify-content:center;padding:16px}.ctl button{width:56px;height:56px;padding:0;border-radius:50%;background:#3c4043;color:#fff;font-size:22px}.ctl .off{background:#f28b82;color:#202124}.ctl .end{background:#d93025}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 20px;border-radius:8px;z-index:50}
+#groupRemoteGrid{display:flex;flex:1;min-height:0;gap:12px;align-content:center;justify-content:center;flex-wrap:wrap;padding:24px;overflow:auto}
+.remoteTile{background:#30343a;border-radius:16px;overflow:hidden;position:relative;min-width:180px;min-height:140px;flex:1 1 240px;max-width:520px;display:flex;align-items:center;justify-content:center}
+.remoteTile video{width:100%;height:100%;object-fit:cover;min-height:160px}
+.remoteTile span{position:absolute;left:10px;bottom:10px;background:#0009;color:#fff;padding:4px 10px;border-radius:12px;font-size:13px}
 .sw{display:inline-block;width:28px;height:28px;border-radius:50%;cursor:pointer;margin:2px}.on{color:#34a853}
 @media(max-width:700px){.app{grid-template-columns:1fr}.app.chat .side{display:none}.app:not(.chat) .main{display:none}.m{max-width:85%}}
 </style></head><body>
@@ -45,7 +49,7 @@ input{font:inherit;background:var(--sf);color:var(--tx);border:1px solid var(--o
 <div style="padding:0 12px 8px"><input id="q" placeholder="Search conversations"></div><div class="list" id="chats"></div><button class="fab groupfab" id="newg">＋ Create group</button><button class="fab" id="newc">＋ Start chat</button></div>
 <div class="main" id="main"><div class="empty">Select a conversation or start a new chat.<br>Your inbox is empty until you add someone.</div></div></div>
 <div id="dlg" class="dlg hide"></div>
-<div id="callUI" class="call hide"><video id="rv" autoplay playsinline></video><video id="lv" autoplay playsinline muted></video><div id="cs" style="position:absolute;top:16px;left:16px"></div><div class="ctl"><button id="cm">🎤</button><button id="cc">📷</button><button id="ce" class="end">📞</button></div></div>
+<div id="callUI" class="call hide"><video id="rv" autoplay playsinline></video><div id="groupRemoteGrid" class="hide"></div><video id="lv" autoplay playsinline muted></video><div id="cs" style="position:absolute;top:16px;left:16px"></div><div class="ctl"><button id="cm">🎤</button><button id="cc">📷</button><button id="ce" class="end">📞</button></div></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0"></script>
 <script>
 const $=id=>document.getElementById(id);
@@ -115,7 +119,7 @@ async function syncGroups(){
  const {data:msgs,error:msgErr}=await authClient.from('group_messages').select('*').order('created_at',{ascending:true}).limit(2000);
  if(msgErr){toast('Could not load group messages: '+msgErr.message);return}
  for(const row of msgs||[])receiveGroupRow(row,false);
- save();render();
+ save();render();syncGroupCallChannels();
 }
 function receiveGroupRow(row,doRender=true){
  const g=S.groups&&S.groups[row.group_id];if(!g)return;
@@ -282,8 +286,9 @@ function open(u){cur=u;activeGroup=null;delete unread[u];$('app').classList.add(
 
 function openGroup(id){
  const g=S.groups[id];if(!g)return;activeGroup=id;cur=null;delete S.groupUnread[id];$('app').classList.add('chat');
- $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">👥</div><div class="grow"><b>'+esc(g.name)+'</b><div class="sub">'+g.members.length+' members: '+esc(g.members.map(m=>m.name).join(', '))+'</div></div></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Message this group" autocomplete="off"><button id="snd">Send</button></div>';
+ $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">👥</div><div class="grow"><b>'+esc(g.name)+'</b><div class="sub">'+g.members.length+' members: '+esc(g.members.map(m=>m.name).join(', '))+'</div></div><button class="i" id="gca" title="Start group audio call">📞</button><button class="i" id="gcv" title="Start group video call">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Message this group" autocomplete="off"><button id="snd">Send</button></div>';
  $('bk').onclick=()=>{$('app').classList.remove('chat');activeGroup=null;render()};
+ $('gca').onclick=()=>startGroupCall(id,false);$('gcv').onclick=()=>startGroupCall(id,true);
  $('snd').onclick=sendGroup;const input=$('inp');input.type='text';input.disabled=false;input.readOnly=false;input.tabIndex=0;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();sendGroup()}};
  render();loadGroupMessages(id);input.focus();
 }
@@ -373,6 +378,83 @@ $('set').onclick=()=>{
  $('so').onclick=()=>{if(confirm('Clear this account’s saved chats on this device?')){if(S&&S.me&&S.me.id)delete LS['gm_state_'+S.me.id];location.reload()}};
 };
 let ls,call;
+let activeGroupCall=null;
+const groupCallChannels={};
+const rtcConfig={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}]};
+function groupTopic(id){return 'group-call:'+id}
+async function ensureGroupCallChannel(id){
+ if(groupCallChannels[id]?.ready)return groupCallChannels[id].channel;
+ if(groupCallChannels[id])return groupCallChannels[id].promise;
+ const channel=authClient.channel(groupTopic(id),{config:{private:true,presence:{key:S.me.id}}});
+ const entry={channel,ready:false,promise:null};groupCallChannels[id]=entry;
+ channel.on('broadcast',{event:'call-invite'},({payload})=>{if(payload&&payload.from!==S.me.id)showGroupCallInvite(id,payload)});
+ channel.on('broadcast',{event:'signal'},({payload})=>handleGroupSignal(id,payload));
+ channel.on('presence',{event:'sync'},()=>syncGroupCallPeers(id));
+ entry.promise=new Promise((resolve,reject)=>{channel.subscribe(status=>{if(status==='SUBSCRIBED'){entry.ready=true;resolve(channel)}else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'){reject(new Error('Could not connect to the group call room. Check group membership and try again.'))}})});
+ return entry.promise;
+}
+async function syncGroupCallChannels(){for(const id of Object.keys(S.groups||{})){try{await ensureGroupCallChannel(id)}catch(e){console.warn('Group call room unavailable',id,e)}}}
+async function sendGroupEvent(channel,event,payload){const result=await channel.send({type:'broadcast',event,payload});if(result!=='ok')console.warn('Group call broadcast status',result)}
+function showGroupCallInvite(id,payload){
+ if(activeGroupCall||!S.groups[id])return;
+ dlg('<h2 style="margin:0">Incoming group '+(payload.video?'video':'audio')+' call</h2><b>'+esc(payload.name||'A group member')+'</b><div class="sub">'+esc(S.groups[id].name)+'</div><button id="acceptGroupCall">Join call</button><button class="t" id="declineGroupCall">Not now</button>');
+ $('declineGroupCall').onclick=()=>$('dlg').classList.add('hide');
+ $('acceptGroupCall').onclick=async()=>{$('dlg').classList.add('hide');try{await joinGroupCall(id,!!payload.video)}catch(e){toast(e.message||'Could not join the group call.')}};
+}
+async function startGroupCall(id,video){
+ if(activeGroupCall){toast('You are already in a call.');return}
+ try{
+  const channel=await ensureGroupCallChannel(id);if(!await media(video))return;
+  activeGroupCall={groupId:id,channel,localStream:ls,peers:{},tiles:{}};
+  $('rv').classList.add('hide');$('groupRemoteGrid').classList.remove('hide');$('groupRemoteGrid').innerHTML='';$('cs').textContent='Group call · '+S.groups[id].name;
+  await channel.track({user_id:S.me.id,name:S.me.name,video:!!video});
+  await sendGroupEvent(channel,'call-invite',{from:S.me.id,name:S.me.name,video:!!video,group_id:id});
+  syncGroupCallPeers(id);
+ }catch(e){end();toast(e.message||'Could not start the group call.')}
+}
+async function joinGroupCall(id,video){
+ if(activeGroupCall){toast('You are already in a call.');return}
+ const channel=await ensureGroupCallChannel(id);if(!await media(video))return;
+ activeGroupCall={groupId:id,channel,localStream:ls,peers:{},tiles:{}};
+ $('rv').classList.add('hide');$('groupRemoteGrid').classList.remove('hide');$('groupRemoteGrid').innerHTML='';$('cs').textContent='Group call · '+S.groups[id].name;
+ await channel.track({user_id:S.me.id,name:S.me.name,video:!!video});syncGroupCallPeers(id);
+}
+function groupPresence(id){const ch=groupCallChannels[id]?.channel;if(!ch)return [];return Object.values(ch.presenceState()||{}).flat().filter(p=>p&&p.user_id&&p.user_id!==S.me.id)}
+function syncGroupCallPeers(id){if(!activeGroupCall||activeGroupCall.groupId!==id)return;for(const p of groupPresence(id)){if(S.me.id.localeCompare(p.user_id)<0&&!activeGroupCall.peers[p.user_id])createGroupPeer(id,p.user_id,p.name,true)}}
+async function createGroupPeer(id,remoteId,remoteName,offerer){
+ if(!activeGroupCall||activeGroupCall.groupId!==id)return null;
+ if(activeGroupCall.peers[remoteId])return activeGroupCall.peers[remoteId];
+ const pc=new RTCPeerConnection(rtcConfig),entry={pc,name:remoteName||'Group member',pendingIce:[]};activeGroupCall.peers[remoteId]=entry;
+ activeGroupCall.localStream.getTracks().forEach(track=>pc.addTrack(track,activeGroupCall.localStream));
+ pc.onicecandidate=e=>{if(e.candidate&&activeGroupCall)sendGroupEvent(activeGroupCall.channel,'signal',{kind:'ice',from:S.me.id,to:remoteId,candidate:e.candidate})};
+ pc.ontrack=e=>showGroupRemoteTile(remoteId,entry.name,e.streams[0]);
+ pc.onconnectionstatechange=()=>{if(['failed','closed'].includes(pc.connectionState))removeGroupRemoteTile(remoteId)};
+ if(offerer){const offer=await pc.createOffer();await pc.setLocalDescription(offer);await sendGroupEvent(activeGroupCall.channel,'signal',{kind:'description',description:pc.localDescription,from:S.me.id,to:remoteId})}
+ return entry;
+}
+function showGroupRemoteTile(id,name,stream){
+ if(!activeGroupCall)return;const grid=$('groupRemoteGrid');let tile=activeGroupCall.tiles[id];
+ if(!tile){tile=document.createElement('div');tile.className='remoteTile';const video=document.createElement('video');video.autoplay=true;video.playsInline=true;const label=document.createElement('span');label.textContent=name||'Group member';tile.append(video,label);grid.append(tile);activeGroupCall.tiles[id]=tile}
+ const video=tile.querySelector('video');if(stream)video.srcObject=stream;tile.querySelector('span').textContent=name||'Group member';
+}
+function removeGroupRemoteTile(id){if(!activeGroupCall)return;const tile=activeGroupCall.tiles[id];if(tile)tile.remove();delete activeGroupCall.tiles[id];const entry=activeGroupCall.peers[id];if(entry){entry.pc.close();delete activeGroupCall.peers[id]}}
+async function handleGroupSignal(id,p){
+ if(!activeGroupCall||activeGroupCall.groupId!==id||!p||(p.to!==S.me.id&&p.to!=='*'))return;
+ try{
+  if(p.kind==='left'){removeGroupRemoteTile(p.from);return}
+  let entry=activeGroupCall.peers[p.from];
+  if(p.kind==='description'&&p.description?.type==='offer'){
+   if(!entry)entry=await createGroupPeer(id,p.from,'Group member',false);
+   await entry.pc.setRemoteDescription(p.description);for(const c of entry.pendingIce.splice(0))await entry.pc.addIceCandidate(c);
+   const answer=await entry.pc.createAnswer();await entry.pc.setLocalDescription(answer);await sendGroupEvent(activeGroupCall.channel,'signal',{kind:'description',description:entry.pc.localDescription,from:S.me.id,to:p.from});
+  }else if(p.kind==='description'&&p.description?.type==='answer'&&entry){
+   await entry.pc.setRemoteDescription(p.description);for(const c of entry.pendingIce.splice(0))await entry.pc.addIceCandidate(c);
+  }else if(p.kind==='ice'){
+   if(!entry)entry=await createGroupPeer(id,p.from,'Group member',false);
+   if(entry.pc.remoteDescription)await entry.pc.addIceCandidate(p.candidate);else entry.pendingIce.push(p.candidate);
+  }
+ }catch(e){console.error('Group call signal failed',e);toast('A group call connection failed.')}
+}
 async function media(v){try{ls=await navigator.mediaDevices.getUserMedia({audio:true,video:v})}catch(e){toast('Camera/mic unavailable: '+e.message);return false}
  $('lv').srcObject=ls;$('lv').classList.toggle('hide',!v);$('cc').classList.toggle('hide',!v);$('callUI').classList.remove('hide');return true}
 function bind(c,label){call=c;$('cs').textContent=label;c.on('stream',s=>{$('rv').srcObject=s;$('cs').textContent='In call'});c.on('close',end);c.on('error',end)}
@@ -381,7 +463,10 @@ async function startCall(v){if(!peer||!peer.open){toast('Call service is not con
 function incoming(c){const m=c.metadata||{};dlg(`<h2 style="margin:0">Incoming ${m.video?'video':'audio'} call</h2><b>${esc(m.name||c.peer)}</b><button id="ac">Answer</button><button class="t" id="dc">Decline</button>`);
  $('dc').onclick=()=>{$('dlg').classList.add('hide');c.close()};
  $('ac').onclick=async()=>{$('dlg').classList.add('hide');if(!await media(!!m.video)){c.close();return}c.answer(ls);bind(c,'Connecting…')}}
-function end(){if(call){const c=call;call=null;try{c.close()}catch(e){}}if(ls)ls.getTracks().forEach(t=>t.stop());ls=null;$('callUI').classList.add('hide');$('cm').classList.remove('off');$('cc').classList.remove('off')}
+function end(){
+ if(activeGroupCall){const ac=activeGroupCall;activeGroupCall=null;try{sendGroupEvent(ac.channel,'signal',{kind:'left',from:S.me.id,to:'*'})}catch(e){}try{ac.channel.untrack()}catch(e){}Object.values(ac.peers).forEach(x=>{try{x.pc.close()}catch(e){}});$('groupRemoteGrid').innerHTML='';$('groupRemoteGrid').classList.add('hide');$('rv').classList.remove('hide')}
+ if(call){const c=call;call=null;try{c.close()}catch(e){}}if(ls)ls.getTracks().forEach(t=>t.stop());ls=null;$('callUI').classList.add('hide');$('cm').classList.remove('off');$('cc').classList.remove('off')
+}
 $('ce').onclick=end;
 $('cm').onclick=()=>{const t=ls&&ls.getAudioTracks()[0];if(t){t.enabled=!t.enabled;$('cm').classList.toggle('off',!t.enabled)}};
 $('cc').onclick=()=>{const t=ls&&ls.getVideoTracks()[0];if(t){t.enabled=!t.enabled;$('cc').classList.toggle('off',!t.enabled)}};
