@@ -71,6 +71,13 @@ async function profileById(id){
  const {data,error}=await authClient.from('profiles').select('id,username,display_name,bio,avatar_emoji,avatar_color').eq('id',id).maybeSingle();
  if(error)throw error;if(data)profileCache[id]=data;return data;
 }
+async function hydrateContacts(){
+ for(const c of Object.values(S.contacts||{})){
+  if(!c.id)continue;
+  try{const p=await profileById(c.id);if(p)ensure(p.username,p.display_name||p.username,p.id,p)}catch(e){console.warn('Could not refresh contact profile',e)}
+ }
+ render();
+}
 function addServerRow(row,otherUser){
  if(!S.contacts[otherUser])return;
  const list=S.chats[otherUser]||(S.chats[otherUser]=[]);
@@ -216,7 +223,7 @@ async function loadMyProfile(){
 }
 function start(){$('login').classList.add('hide');$('app').classList.remove('hide');
  $('me').textContent=S.me.avatarEmoji||S.me.name[0].toUpperCase();$('me').style.background=S.me.avatarColor||'';$('mn').textContent=S.me.name;$('mu').textContent='@'+S.me.user+' · syncing messages…';render();
- loadMyProfile();setupMessaging();syncAllMessages();syncGroups();
+ loadMyProfile();hydrateContacts();setupMessaging();syncAllMessages();syncGroups();
  loadPeer(()=>{
   if(!window.Peer){$('mu').textContent='@'+S.me.user+' · messaging ready';return}
   peer=new Peer(PID(S.me.user));peer.on('open',()=>{$('mu').textContent='@'+S.me.user+' · messaging ready'});
@@ -349,7 +356,7 @@ $('newc').onclick=()=>{dlg(`<h2 style="margin:0">Add contact</h2><div class="sub
  $('da').onclick=async()=>{const u=$('du').value.trim().toLowerCase().replace(/^@/,'');if(!/^[a-z0-9_]{3,20}$/.test(u)){$('de').textContent='Invalid username. Check the spelling.';return}
   if(u===S.me.user){$('de').textContent='That is you.';return}
   $('da').disabled=true;$('de').textContent='Checking username…';
-  const {data,error}=await authClient.from('profiles').select('id,username,display_name').eq('username',u).maybeSingle();
+  const {data,error}=await authClient.from('profiles').select('id,username,display_name,bio,avatar_emoji,avatar_color').eq('username',u).maybeSingle();
   $('da').disabled=false;if(error){$('de').textContent='Could not check username. Please try again.';return}
   if(!data){$('de').textContent='No account exists with that exact username. Check the spelling.';return}
   profileCache[data.id]=data;S.removedContacts=(S.removedContacts||[]).filter(k=>k!=='id:'+data.id&&k!=='user:'+data.username);ensure(data.username,data.display_name,data.id);save();$('dlg').classList.add('hide');open(data.username)}};
@@ -385,7 +392,7 @@ function groupTopic(id){return 'group-call:'+id}
 async function ensureGroupCallChannel(id){
  if(groupCallChannels[id]?.ready)return groupCallChannels[id].channel;
  if(groupCallChannels[id])return groupCallChannels[id].promise;
- const channel=authClient.channel(groupTopic(id),{config:{private:true,presence:{key:S.me.id}}});
+ const channel=authClient.channel(groupTopic(id),{config:{private:true,presence:{key:S.me.id+':'+Math.random().toString(36).slice(2,8)}}});
  const entry={channel,ready:false,promise:null};groupCallChannels[id]=entry;
  channel.on('broadcast',{event:'call-invite'},({payload})=>{if(payload&&payload.from!==S.me.id)showGroupCallInvite(id,payload)});
  channel.on('broadcast',{event:'signal'},({payload})=>handleGroupSignal(id,payload));
@@ -420,7 +427,12 @@ async function joinGroupCall(id,video){
  await channel.track({user_id:S.me.id,name:S.me.name,video:!!video});syncGroupCallPeers(id);
 }
 function groupPresence(id){const ch=groupCallChannels[id]?.channel;if(!ch)return [];return Object.values(ch.presenceState()||{}).flat().filter(p=>p&&p.user_id&&p.user_id!==S.me.id)}
-function syncGroupCallPeers(id){if(!activeGroupCall||activeGroupCall.groupId!==id)return;for(const p of groupPresence(id)){if(S.me.id.localeCompare(p.user_id)<0&&!activeGroupCall.peers[p.user_id])createGroupPeer(id,p.user_id,p.name,true)}}
+function syncGroupCallPeers(id){
+ if(!activeGroupCall||activeGroupCall.groupId!==id)return;
+ const people=groupPresence(id),online=new Set(people.map(p=>p.user_id));
+ for(const peerId of Object.keys(activeGroupCall.peers))if(!online.has(peerId))removeGroupRemoteTile(peerId);
+ for(const p of people)if(S.me.id.localeCompare(p.user_id)<0&&!activeGroupCall.peers[p.user_id])createGroupPeer(id,p.user_id,p.name,true);
+}
 async function createGroupPeer(id,remoteId,remoteName,offerer){
  if(!activeGroupCall||activeGroupCall.groupId!==id)return null;
  if(activeGroupCall.peers[remoteId])return activeGroupCall.peers[remoteId];
