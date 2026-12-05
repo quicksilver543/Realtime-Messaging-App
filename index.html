@@ -10,6 +10,7 @@ button{font:inherit;cursor:pointer;border:0;border-radius:20px;padding:10px 20px
 button.t{background:transparent;color:var(--p)}button.i{width:40px;height:40px;padding:0;border-radius:50%;background:transparent;color:var(--tx);font-size:18px}
 button.i:hover,.row:hover{background:var(--sf2)}
 input{font:inherit;background:var(--sf);color:var(--tx);border:1px solid var(--ol);border-radius:24px;padding:10px 16px;outline:0;width:100%}input:focus{border-color:var(--p)}
+.comp input{display:block;min-width:0;pointer-events:auto;user-select:text;-webkit-user-select:text;opacity:1;visibility:visible}
 .hide{display:none!important}.center{display:flex;align-items:center;justify-content:center;height:100%;padding:16px}
 .card{background:var(--sf);border-radius:28px;padding:28px;max-width:460px;width:100%;display:flex;flex-direction:column;gap:12px}
 .app{display:grid;grid-template-columns:360px 1fr;height:100%}
@@ -200,8 +201,8 @@ $('q').oninput=render;
 function open(u){cur=u;delete unread[u];$('app').classList.add('chat');const c=S.contacts[u];
  $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">'+initial(c)+'</div><div class="grow"><b>'+esc(c.name)+'</b><div class="sub" id="st">Private messages sync across devices</div></div><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Write a message" autocomplete="off"><button id="snd">Send</button></div>';
  $('bk').onclick=()=>{$('app').classList.remove('chat');cur=null;render()};$('ca').onclick=()=>startCall(false);$('cv').onclick=()=>startCall(true);
- $('snd').onclick=send;$('inp').onkeydown=e=>e.key==='Enter'&&send();
- render();loadConversation(u);$('inp').focus()}
+ $('snd').onclick=send;const messageInput=$('inp');messageInput.type='text';messageInput.disabled=false;messageInput.readOnly=false;messageInput.removeAttribute('readonly');messageInput.removeAttribute('disabled');messageInput.tabIndex=0;messageInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();send()}};
+ render();loadConversation(u);messageInput.focus()}
 
 function drawMsgs(){const u=cur,el=$('ms');if(!el)return;const near=el.scrollHeight-el.scrollTop-el.clientHeight<120,ch=S.chats[u]||[];
  el.innerHTML=ch.length?ch.map(m=>{const me=m.from===S.me.user;
