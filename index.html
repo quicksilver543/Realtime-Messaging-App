@@ -62,6 +62,10 @@ let authMode='signin';
 const LS=(()=>{try{localStorage.setItem('_t','1');localStorage.removeItem('_t');return localStorage}catch(e){const m={};return new Proxy(m,{get:(t,k)=>t[k],set:(t,k,v)=>(t[k]=v,true),deleteProperty:(t,k)=>delete t[k]})}})();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const toast=t=>{const d=document.createElement('div');d.id='toast';d.textContent=t;document.body.append(d);setTimeout(()=>d.remove(),3500)};
+function notifyIncoming(title,body,tag){
+ if(!document.hidden||!('Notification'in window)||Notification.permission!=='granted')return;
+ try{const n=new Notification(title,{body,tag});n.onclick=()=>{window.focus();n.close()}}catch(e){console.warn('Browser notification could not be shown',e)}
+}
 const applyTheme=()=>{document.body.classList.toggle('dark',(LS.mode||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))==='dark');document.documentElement.style.setProperty('--h',LS.hue||217)};
 applyTheme();$('mode').onclick=()=>{LS.mode=document.body.classList.contains('dark')?'light':'dark';applyTheme()};
 let S=null,activeGroup=null;
@@ -88,6 +92,7 @@ function addServerRow(row,otherUser){
  list.push({id:row.id,from:row.sender_id===S.me.id?S.me.user:otherUser,text:row.body,ts:new Date(row.created_at).getTime(),r:{},st:row.sender_id===S.me.id?'sent':''});
  list.sort((a,b)=>a.ts-b.ts);
  if(row.sender_id!==S.me.id&&cur!==otherUser)unread[otherUser]=(unread[otherUser]||0)+1;
+ if(row.sender_id!==S.me.id&&cur!==otherUser){const sender=S.contacts[otherUser]?.name||otherUser;notifyIncoming(sender,'New message from @'+otherUser,'dm-'+otherUser)}
  save();render();
 }
 async function receiveServerRow(row){
@@ -139,6 +144,7 @@ function receiveGroupRow(row,doRender=true){
  list.push({id:row.id,from:row.sender_id,name:sender?sender.name:(row.sender_id===S.me.id?S.me.name:'Member'),text:row.body,ts:new Date(row.created_at).getTime()});
  list.sort((a,b)=>a.ts-b.ts);
  if(row.sender_id!==S.me.id&&activeGroup!==row.group_id)S.groupUnread[row.group_id]=(S.groupUnread[row.group_id]||0)+1;
+ if(row.sender_id!==S.me.id&&activeGroup!==row.group_id){const sender=g.members.find(m=>m.id===row.sender_id);notifyIncoming(g.name,(sender?sender.name:'Someone')+': '+row.body,'group-'+row.group_id)}
  save();if(doRender)render();
 }
 async function loadGroupMessages(id){
@@ -399,8 +405,15 @@ function openProfileEditor(){
  };
 }
 $('set').onclick=()=>{
- dlg('<h2 style="margin:0">Settings</h2><button id="editProfile" class="t">✏️ Edit profile</button><div><b>Theme</b><div class="sub">Choose a color palette. Use 🌓 in the sidebar to switch light/dark.</div></div><div id="themeChoices" style="display:grid;grid-template-columns:1fr 1fr;gap:7px"></div><button id="signout">Sign Out</button><button class="t" id="so">Clear this device\'s saved chats</button>');
+ dlg('<h2 style="margin:0">Settings</h2><button id="editProfile" class="t">✏️ Edit profile</button><div><b>Notifications</b><div class="sub" id="notificationStatus">Browser notifications: '+(('Notification'in window)?Notification.permission:'not supported')+'. They appear when this tab is in the background.</div></div><button id="enableNotifications" class="t">Enable browser notifications</button><div><b>Theme</b><div class="sub">Choose a color palette. Use 🌓 in the sidebar to switch light/dark.</div></div><div id="themeChoices" style="display:grid;grid-template-columns:1fr 1fr;gap:7px"></div><button id="signout">Sign Out</button><button class="t" id="so">Clear this device\'s saved chats</button>');
  $('editProfile').onclick=openProfileEditor;
+ $('enableNotifications').onclick=async()=>{
+  if(!('Notification'in window)){toast('This browser does not support notifications.');return}
+  let permission=Notification.permission;
+  if(permission==='default')permission=await Notification.requestPermission();
+  $('notificationStatus').textContent=permission==='granted'?'Browser notifications are enabled. They appear when this tab is in the background.':permission==='denied'?'Notifications are blocked by your browser. Change this site’s notification permission in browser settings.':'Notifications were not enabled.';
+  $('enableNotifications').textContent=permission==='granted'?'Notifications enabled':'Try enabling again';
+ };
  $('themeChoices').innerHTML=palettes.map(([name,h])=>'<div class="themeChoice '+(Number(LS.hue||217)===h?'active':'')+'" data-h="'+h+'"><span class="sw" style="background:hsl('+h+' 80% 45%);margin:0"></span><span>'+name+'</span></div>').join('');
  $('themeChoices').querySelectorAll('.themeChoice').forEach(s=>s.onclick=()=>{LS.hue=s.dataset.h;LS.themeName=s.textContent.trim();applyTheme();$('themeChoices').querySelectorAll('.themeChoice').forEach(x=>x.classList.toggle('active',x===s))});
  $('signout').onclick=async()=>{const {error}=await authClient.auth.signOut();if(error){toast('Could not sign out.');return}S=null;location.reload()};
