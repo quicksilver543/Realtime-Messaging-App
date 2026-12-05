@@ -64,7 +64,7 @@ let messageChannel=null;
 const profileCache={};
 async function profileById(id){
  if(profileCache[id])return profileCache[id];
- const {data,error}=await authClient.from('profiles').select('id,username,display_name').eq('id',id).maybeSingle();
+ const {data,error}=await authClient.from('profiles').select('id,username,display_name,bio,avatar_emoji,avatar_color').eq('id',id).maybeSingle();
  if(error)throw error;if(data)profileCache[id]=data;return data;
 }
 function addServerRow(row,otherUser){
@@ -81,7 +81,7 @@ async function receiveServerRow(row){
   const otherId=row.sender_id===S.me.id?row.recipient_id:row.sender_id;
   if((S.removedContacts||[]).includes('id:'+otherId))return;
   let contact=Object.values(S.contacts).find(x=>x.id===otherId);
-  if(!contact){const p=await profileById(otherId);if(!p||(S.removedContacts||[]).includes('user:'+p.username))return;ensure(p.username,p.display_name,p.id);contact=S.contacts[p.username]}
+  if(!contact){const p=await profileById(otherId);if(!p||(S.removedContacts||[]).includes('user:'+p.username))return;ensure(p.username,p.display_name,p.id,p);contact=S.contacts[p.username]}
   addServerRow(row,contact.user);
  }catch(e){console.error('Could not load message sender',e)}
 }
@@ -109,7 +109,7 @@ async function syncGroups(){
  S.groups={};
  for(const g of gs||[]){
   const rows=(ms||[]).filter(m=>m.group_id===g.id),members=[];
-  for(const m of rows){const p=await profileById(m.user_id);if(p)members.push({id:p.id,username:p.username,name:p.display_name||p.username})}
+  for(const m of rows){const p=await profileById(m.user_id);if(p)members.push({id:p.id,username:p.username,name:p.display_name||p.username,bio:p.bio||'',avatarEmoji:p.avatar_emoji||'🙂',avatarColor:p.avatar_color||'#64748b'})}
   S.groups[g.id]={id:g.id,name:g.name,created_by:g.created_by,members};
  }
  const {data:msgs,error:msgErr}=await authClient.from('group_messages').select('*').order('created_at',{ascending:true}).limit(2000);
@@ -176,7 +176,7 @@ function loadAccount(user){
  try{S=JSON.parse(LS['gm_state_'+user.id]||'null')}catch(e){S=null}
  if(!S||!S.me)S={contacts:{},chats:{}};
  S.groups=S.groups||{};S.groupChats=S.groupChats||{};S.groupUnread=S.groupUnread||{};
- S.me={id:user.id,name:meta.display_name||u,user:u};
+ S.me={id:user.id,name:meta.display_name||u,user:u,bio:'',avatarEmoji:'🙂',avatarColor:'#64748b'};
  save();
 }
 $('go').onclick=async()=>{
@@ -205,9 +205,14 @@ $('go').onclick=async()=>{
  if(error){$('le').textContent='Could not connect to the account service.';return}
  if(data.session){try{loadAccount(data.session.user);start()}catch(e){$('le').textContent=e.message}}
 })();
+async function loadMyProfile(){
+ const {data,error}=await authClient.from('profiles').select('id,username,display_name,bio,avatar_emoji,avatar_color').eq('id',S.me.id).maybeSingle();
+ if(error){console.warn('Profile could not be loaded',error);return}
+ if(data){S.me.name=data.display_name||S.me.user;S.me.bio=data.bio||'';S.me.avatarEmoji=data.avatar_emoji||'🙂';S.me.avatarColor=data.avatar_color||'#64748b';profileCache[data.id]=data;save();$('me').textContent=S.me.avatarEmoji;$('me').style.background=S.me.avatarColor;$('mn').textContent=S.me.name;render()}
+}
 function start(){$('login').classList.add('hide');$('app').classList.remove('hide');
- $('me').textContent=S.me.name[0].toUpperCase();$('mn').textContent=S.me.name;$('mu').textContent='@'+S.me.user+' · syncing messages…';render();
- setupMessaging();syncAllMessages();syncGroups();
+ $('me').textContent=S.me.avatarEmoji||S.me.name[0].toUpperCase();$('me').style.background=S.me.avatarColor||'';$('mn').textContent=S.me.name;$('mu').textContent='@'+S.me.user+' · syncing messages…';render();
+ loadMyProfile();setupMessaging();syncAllMessages();syncGroups();
  loadPeer(()=>{
   if(!window.Peer){$('mu').textContent='@'+S.me.user+' · messaging ready';return}
   peer=new Peer(PID(S.me.user));peer.on('open',()=>{$('mu').textContent='@'+S.me.user+' · messaging ready'});
@@ -221,7 +226,7 @@ function wire(c,u){c.on('open',()=>{u=u||c.peer.replace('gmsg-','');conns[u]=c;c
  c.on('data',d=>handle(c.peer.replace('gmsg-',''),d));
  c.on('close',()=>{const k=c.peer.replace('gmsg-','');if(conns[k]===c)delete conns[k];render()});c.on('error',()=>{c._p=0})}
 const online=u=>conns[u]&&conns[u].open;
-function ensure(u,name,id){if(!S.contacts[u])S.contacts[u]={user:u,name:name||u,id:id||null};else{if(name)S.contacts[u].name=name;if(id)S.contacts[u].id=id}S.chats[u]=S.chats[u]||[]}
+function ensure(u,name,id,profile){if(!S.contacts[u])S.contacts[u]={user:u,name:name||u,id:id||null};else{if(name)S.contacts[u].name=name;if(id)S.contacts[u].id=id}if(profile){S.contacts[u].bio=profile.bio||'';S.contacts[u].avatarEmoji=profile.avatar_emoji||'🙂';S.contacts[u].avatarColor=profile.avatar_color||'#64748b'}S.chats[u]=S.chats[u]||[]}
 async function linkContactToProfile(u){
  const contact=S.contacts[u];
  if(contact&&contact.id)return contact;
@@ -230,7 +235,7 @@ async function linkContactToProfile(u){
  if(error)throw error;
  if(!data)return null;
  profileCache[data.id]=data;
- ensure(u,data.display_name||data.username,data.id);
+ ensure(u,data.display_name||data.username,data.id,data);
  save();
  return S.contacts[u];
 }
@@ -246,11 +251,12 @@ function handle(u,d){
  if(d.t==='typ'){typing[u]=1;clearTimeout(typT[u]);typT[u]=setTimeout(()=>{delete typing[u];render()},3500)}
  if(d.t==='rx'){const m=ch.find(x=>x.id===d.id);if(m)m.r[u]=d.e}
  save();render()}
-const initial=c=>esc((c.name||c.user)[0].toUpperCase());
+const initial=c=>esc(c.avatarEmoji||((c.name||c.user)[0].toUpperCase()));
+const avatarStyle=c=>'background:'+esc(c.avatarColor||'var(--pc)')+';';
 function render(){
  const f=$('q').value.toLowerCase();const us=Object.keys(S.contacts).filter(u=>(S.contacts[u].name+u).toLowerCase().includes(f));
  us.sort((a,b)=>((S.chats[b]||[]).slice(-1)[0]?.ts||0)-((S.chats[a]||[]).slice(-1)[0]?.ts||0));
- const dmRows=us.map(u=>{const c=S.contacts[u],l=(S.chats[u]||[]).slice(-1)[0];return `<div class="row ${!activeGroup&&cur===u?'sel':''}" data-kind="dm" data-u="${esc(u)}"><div class="av">${initial(c)}</div><div class="grow"><b>${esc(c.name)}</b> <span class="on">${online(u)?'●':''}</span><div class="sub">${esc(l?l.text:'@'+u)}</div></div>${unread[u]?`<span class="badge">${unread[u]}</span>`:''}</div>`}).join('');
+ const dmRows=us.map(u=>{const c=S.contacts[u],l=(S.chats[u]||[]).slice(-1)[0];return `<div class="row ${!activeGroup&&cur===u?'sel':''}" data-kind="dm" data-u="${esc(u)}"><div class="av" style="${avatarStyle(c)}">${initial(c)}</div><div class="grow"><b>${esc(c.name)}</b> <span class="on">${online(u)?'●':''}</span><div class="sub">${esc(l?l.text:'@'+u)}</div></div>${unread[u]?`<span class="badge">${unread[u]}</span>`:''}</div>`}).join('');
  const groupRows=Object.values(S.groups||{}).filter(g=>(g.name+' '+g.members.map(m=>m.username).join(' ')).toLowerCase().includes(f)).map(g=>{const l=(S.groupChats[g.id]||[]).slice(-1)[0];return `<div class="row ${activeGroup===g.id?'sel':''}" data-kind="group" data-gid="${g.id}"><div class="av">👥</div><div class="grow"><b>${esc(g.name)}</b><div class="sub">${esc(l?l.name+': '+l.text:g.members.length+' members')}</div></div>${S.groupUnread[g.id]?`<span class="badge">${S.groupUnread[g.id]}</span>`:''}</div>`}).join('');
  $('chats').innerHTML=dmRows+groupRows||'<div class="empty">No conversations yet.<br>Start a chat or create a group.</div>';
  $('chats').querySelectorAll('.row').forEach(r=>r.onclick=()=>r.dataset.kind==='group'?openGroup(r.dataset.gid):open(r.dataset.u));
@@ -269,7 +275,7 @@ async function removeContact(u){
  save();render();toast('Contact removed.');
 }
 function open(u){cur=u;activeGroup=null;delete unread[u];$('app').classList.add('chat');const c=S.contacts[u];
- $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av">'+initial(c)+'</div><div class="grow"><b>'+esc(c.name)+'</b><div class="sub" id="st">Private messages sync across devices</div></div><button class="i" id="removeContact" title="Remove contact" aria-label="Remove contact">🗑️</button><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Write a message" autocomplete="off"><button id="snd">Send</button></div>';
+ $('main').innerHTML='<div class="bar"><button class="i" id="bk">←</button><div class="av" style="'+avatarStyle(c)+'">'+initial(c)+'</div><div class="grow"><b>'+esc(c.name)+'</b><div class="sub" id="st">'+esc(c.bio||'Private messages sync across devices')+'</div></div><button class="i" id="removeContact" title="Remove contact" aria-label="Remove contact">🗑️</button><button class="i" id="ca">📞</button><button class="i" id="cv">🎥</button></div><div class="msgs" id="ms"></div><div class="comp"><input id="inp" placeholder="Write a message" autocomplete="off"><button id="snd">Send</button></div>';
  $('bk').onclick=()=>{$('app').classList.remove('chat');cur=null;render()};$('removeContact').onclick=()=>removeContact(u);$('ca').onclick=()=>startCall(false);$('cv').onclick=()=>startCall(true);
  $('snd').onclick=send;const messageInput=$('inp');messageInput.type='text';messageInput.disabled=false;messageInput.readOnly=false;messageInput.removeAttribute('readonly');messageInput.removeAttribute('disabled');messageInput.tabIndex=0;messageInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();send()}};
  render();loadConversation(u);messageInput.focus()}
@@ -342,10 +348,30 @@ $('newc').onclick=()=>{dlg(`<h2 style="margin:0">Add contact</h2><div class="sub
   $('da').disabled=false;if(error){$('de').textContent='Could not check username. Please try again.';return}
   if(!data){$('de').textContent='No account exists with that exact username. Check the spelling.';return}
   profileCache[data.id]=data;S.removedContacts=(S.removedContacts||[]).filter(k=>k!=='id:'+data.id&&k!=='user:'+data.username);ensure(data.username,data.display_name,data.id);save();$('dlg').classList.add('hide');open(data.username)}};
-$('set').onclick=()=>{dlg(`<h2 style="margin:0">Settings</h2><div>Theme color</div><div>${[217,262,340,150,25,190].map(h=>`<span class="sw" data-h="${h}" style="background:hsl(${h} 80% 45%)"></span>`).join('')}</div><button id="signout">Sign Out</button><button class="t" id="so">Clear this device's saved chats</button>`);
- $('dlg').querySelectorAll('.sw').forEach(s=>s.onclick=()=>{LS.hue=s.dataset.h;applyTheme()});
+const palettes=[['Ocean',217],['Violet',262],['Rose',340],['Forest',150],['Sunset',25],['Lagoon',190],['Berry',292],['Coral',8],['Mint',165],['Gold',45],['Slate',215],['Lilac',278]];
+function openProfileEditor(){
+ const m=S.me;
+ dlg('<h2 style="margin:0">Edit profile</h2><div class="sub">Your username cannot be changed here.</div><label>Display name<input id="pname" maxlength="30" value="'+esc(m.name)+'"></label><label>About me<input id="pbio" maxlength="160" value="'+esc(m.bio||'')+'" placeholder="A little about yourself"></label><label>Avatar emoji<select id="pemoji" style="width:100%;padding:10px;border-radius:18px;background:var(--sf);color:var(--tx);border:1px solid var(--ol)">'+['🙂','😎','😊','🤖','🐱','🐼','🦊','🐸','⭐','🎮','⚽','🚀','🌙','🔥'].map(e=>'<option '+(e===(m.avatarEmoji||'🙂')?'selected':'')+'>'+e+'</option>').join('')+'</select></label><label>Avatar color<select id="pcolor" style="width:100%;padding:10px;border-radius:18px;background:var(--sf);color:var(--tx);border:1px solid var(--ol)">'+[['#64748b','Slate'],['#2563eb','Blue'],['#7c3aed','Purple'],['#db2777','Pink'],['#ea580c','Orange'],['#059669','Green'],['#0891b2','Teal'],['#ca8a04','Gold']].map(([v,n])=>'<option value="'+v+'" '+(v===(m.avatarColor||'#64748b')?'selected':'')+'>'+n+'</option>').join('')+'</select></label><div id="pe" class="sub" style="color:#d93025"></div><button id="psave">Save profile</button><button class="t" id="pcancel">Cancel</button>');
+ $('pcancel').onclick=()=>$('dlg').classList.add('hide');
+ $('psave').onclick=async()=>{
+  const name=$('pname').value.trim(),bio=$('pbio').value.trim(),emoji=$('pemoji').value,color=$('pcolor').value;
+  if(!name){$('pe').textContent='Display name cannot be empty.';return}
+  $('psave').disabled=true;$('pe').textContent='Saving…';
+  const {data,error}=await authClient.from('profiles').update({display_name:name,bio,avatar_emoji:emoji,avatar_color:color}).eq('id',S.me.id).select('id,username,display_name,bio,avatar_emoji,avatar_color').single();
+  if(error){$('psave').disabled=false;$('pe').textContent='Could not save profile: '+error.message;return}
+  profileCache[S.me.id]=data;S.me.name=name;S.me.bio=bio;S.me.avatarEmoji=emoji;S.me.avatarColor=color;save();
+  await authClient.auth.updateUser({data:{display_name:name}});
+  $('me').textContent=emoji;$('me').style.background=color;$('mn').textContent=name;$('dlg').classList.add('hide');await syncGroups();render();toast('Profile updated.');
+ };
+}
+$('set').onclick=()=>{
+ dlg('<h2 style="margin:0">Settings</h2><button id="editProfile" class="t">✏️ Edit profile</button><div><b>Theme</b><div class="sub">Choose a color palette. Use 🌓 in the sidebar to switch light/dark.</div></div><div id="themeChoices" style="display:grid;grid-template-columns:1fr 1fr;gap:7px"></div><button id="signout">Sign Out</button><button class="t" id="so">Clear this device\'s saved chats</button>');
+ $('editProfile').onclick=openProfileEditor;
+ $('themeChoices').innerHTML=palettes.map(([name,h])=>'<div class="themeChoice '+(Number(LS.hue||217)===h?'active':'')+'" data-h="'+h+'"><span class="sw" style="background:hsl('+h+' 80% 45%);margin:0"></span><span>'+name+'</span></div>').join('');
+ $('themeChoices').querySelectorAll('.themeChoice').forEach(s=>s.onclick=()=>{LS.hue=s.dataset.h;LS.themeName=s.textContent.trim();applyTheme();$('themeChoices').querySelectorAll('.themeChoice').forEach(x=>x.classList.toggle('active',x===s))});
  $('signout').onclick=async()=>{const {error}=await authClient.auth.signOut();if(error){toast('Could not sign out.');return}S=null;location.reload()};
- $('so').onclick=()=>{if(confirm('Clear this account’s saved chats on this device?')){if(S&&S.me&&S.me.id)delete LS['gm_state_'+S.me.id];location.reload()}}};
+ $('so').onclick=()=>{if(confirm('Clear this account’s saved chats on this device?')){if(S&&S.me&&S.me.id)delete LS['gm_state_'+S.me.id];location.reload()}};
+};
 let ls,call;
 async function media(v){try{ls=await navigator.mediaDevices.getUserMedia({audio:true,video:v})}catch(e){toast('Camera/mic unavailable: '+e.message);return false}
  $('lv').srcObject=ls;$('lv').classList.toggle('hide',!v);$('cc').classList.toggle('hide',!v);$('callUI').classList.remove('hide');return true}
